@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#24272d">
+<title>NEXUS — Другое</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="nexus-page">
+<div class="nexus-app">
+  <header class="nexus-topbar">
+    <span class="topbar-spacer" aria-hidden="true"></span>
+    <a class="nexus-wordmark" href="/feed">NEXUS</a>
+    <div class="top-right">
+      <button class="top-action notification-action" type="button" aria-label="Уведомления" onclick="document.getElementById('notice-panel').classList.toggle('show')">♧<i></i></button>
+      <a class="top-action profile-action" href="/profile" aria-label="Мой профиль">{{ username[0]|upper }}</a>
+    </div>
+  </header>
+  <div class="notice-panel" id="notice-panel">
+    <b>Уведомления</b>
+    <p>Здесь будут отображаться важные события NEXUS.</p>
+    <a href="/chat?view=requests">Посмотреть заявки</a>
+  </div>
+  <main class="feed-main other-main">
+    <div class="feed-heading"><div><span class="eyebrow">ПРОСТРАНСТВА NEXUS</span><h1>Другое</h1><p>Дополнительные возможности NEXUS.</p></div></div>
+    <div class="other-grid">
+      <a class="other-card" href="/communities"><span class="other-card-icon">◉</span><span><b>Сообщества</b><small>Находи единомышленников и общайся по интересам.</small></span><i>›</i></a>
+      <a class="other-card" href="/music"><span class="other-card-icon">♫</span><span><b>Музыка</b><small>Ищи музыку, слушай и собирай свою коллекцию.</small></span><i>›</i></a>
+    </div>
+  </main>
+  <nav class="bottom-nav" aria-label="Основная навигация">
+    <a class="bottom-item" href="/feed"><span>⌂</span><small>Лента</small></a>
+    <a class="bottom-item" href="/chat"><span>▢</span><small>Сообщения</small></a>
+    <a class="bottom-item" href="/chat?view=friends"><span>♧</span><small>Друзья</small></a>
+    <a class="bottom-item active" href="/other"><span>▦</span><small>Другое</small></a>
+  </nav>
+</div>
+</body>
+</html>

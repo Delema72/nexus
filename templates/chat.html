@@ -26,10 +26,6 @@
       <button class="nav-item active" data-view="chats"><span class="nav-icon">▤</span><span>Сообщения</span><span class="nav-count" id="friends-count">0</span></button>
       <button class="nav-item" data-view="friends"><span class="nav-icon">♧</span><span>Друзья</span></button>
       <button class="nav-item" data-view="requests"><span class="nav-icon">↗</span><span>Заявки</span><span class="nav-count" id="requests-count">0</span></button>
-      <a class="nav-item nav-link" href="/cinema"><span class="nav-icon">▶</span><span>Совместный просмотр</span></a>
-      <a class="nav-item nav-link" href="/communities"><span class="nav-icon">◉</span><span>Сообщества</span></a>
-      <a class="nav-item nav-link" href="/music"><span class="nav-icon">♫</span><span>Музыка</span></a>
-      <a class="nav-item nav-link" href="/profile"><span class="nav-icon">◎</span><span>Профиль</span></a>
       {% if role in ['admin','moderator'] %}<a class="nav-item nav-link" href="/admin"><span class="nav-icon">⚙</span><span>Модерация</span></a>{% endif %}
     </nav>
 
@@ -79,7 +75,7 @@
   <a class="bottom-item" href="/feed"><span>⌂</span><small>Лента</small></a>
   <a class="bottom-item active" href="/chat"><span>▢</span><small>Сообщения</small></a>
   <a class="bottom-item" href="/chat?view=friends"><span>♧</span><small>Друзья</small></a>
-  <a class="bottom-item" href="/communities"><span>▦</span><small>Другое</small></a>
+  <a class="bottom-item" href="/other"><span>▦</span><small>Другое</small></a>
 </nav>
 <div id="call-panel" class="call-panel hidden"><div id="call-label">Звонок</div><video id="remote-video" autoplay playsinline></video><video id="local-video" autoplay muted playsinline></video><button id="accept-call" class="primary hidden">Принять</button><button id="hangup" class="danger">Завершить</button></div>
 <script>window.NEXUS_USER_ID={{user_id}};window.NEXUS_USERNAME={{username|tojson}};</script>
