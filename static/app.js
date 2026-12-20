@@ -7,7 +7,7 @@ let pc = null;
 let localStream = null;
 let callTarget = null;
 let callVideo = false;
-let activeView = 'chats';
+let activeView = new URLSearchParams(location.search).get('view') || 'chats';
 
 const $ = id => document.getElementById(id);
 
