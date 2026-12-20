@@ -41,3 +41,20 @@ TURN-сервер и HTTPS. Встроенный STUN не гарантируе�
 Render Blueprint автоматически создаёт SECRET_KEY. Не публикуйте его и не вставляйте
 пароли/ключи в исходники. Для публичного использования дополнительно нужны защита
 от перебора паролей, ограничения частоты событий и резервное копирование базы.
+
+
+NEXUS CINEMA
+- Open /cinema after login.
+- Create a room and share the invite link.
+- Room owner selects YouTube or VK Video and pastes a supported video link.
+- YouTube uses the official YouTube IFrame Player API.
+- VK uses the VK embedded video player API where available.
+- Room play/pause/seek state is relayed with Socket.IO and stored in SQLite.
+
+BACKGROUND PLAYBACK LIMITATION
+The app keeps the room state and re-synchronizes after the browser returns to the foreground.
+It requests Screen Wake Lock while the page is visible to prevent the display from sleeping.
+iOS Safari and third-party embedded players can suspend playback/audio when the tab is backgrounded
+or the screen is locked. A website cannot override YouTube/VK DRM, browser, or operating-system
+background playback restrictions. Picture-in-Picture and background audio depend on the source
+player, browser, and device policy.
