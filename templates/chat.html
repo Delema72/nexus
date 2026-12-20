@@ -1,8 +1,82 @@
 <!doctype html>
-<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><title>NEXUS Chat</title><link rel="stylesheet" href="/static/style.css"><script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script></head>
-<body class="chat-page"><div class="app-shell"><aside class="sidebar"><div class="brand">N<span>✦</span>XUS</div><div class="profile"><div class="avatar">{{ username[0]|upper }}</div><div><b>{{username}}</b><small>Ваш аккаунт</small></div><form class="logout-form" method="post" action="/logout"><button class="logout" type="submit" aria-label="Выйти">↗</button></form></div><div class="section-title">ЗАЯВКИ В ДРУЗЬЯ</div><div id="friend-requests" class="request-list"><p class="muted pad">Нет новых заявок</p></div><div class="section-title">СОВМЕСТНЫЙ ПРОСМОТР</div><div id="watch-requests" class="request-list"><p class="muted pad">Нет предложений</p></div><div class="section-title">ДРУЗЬЯ</div><input id="search" class="search" placeholder="Найти пользователя..."><div id="users" class="users"><p class="muted pad">Загрузка...</p></div><div class="side-foot">NEXUS / PRIVATE SPACE</div></aside>
-<main class="conversation"><header class="topbar"><div><div id="chat-title" class="chat-title">Выбери собеседника</div><div id="chat-status" class="muted">Сообщения и звонки</div></div><div class="call-actions"><a class="cinema-nav" href="/cinema">NEXUS Cinema</a><button id="voice" title="Аудиозвонок" disabled>☎</button><button id="video" title="Видеозвонок" disabled>▣</button><button id="watch-invite" class="watch-invite" title="Предложить совместный просмотр" disabled>▶ Смотреть вместе</button></div></header>
-<div id="empty" class="empty"><div class="empty-symbol">✦</div><h2>Твоя связь без границ</h2><p>Выбери человека слева, чтобы начать чат.</p></div><div id="messages" class="messages"></div>
-<form id="send-form" class="composer"><input id="message" maxlength="4000" placeholder="Написать сообщение..." autocomplete="off" disabled><button id="send" class="send" disabled>➤</button></form></main></div>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#101827">
+  <title>NEXUS — сообщения</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+</head>
+<body class="chat-page">
+<div class="app-shell">
+  <aside class="sidebar">
+    <div class="sidebar-head">
+      <a class="brand" href="/">NEXUS<span>✦</span></a>
+      <span class="brand-caption">ТВОЁ ОБЩЕНИЕ</span>
+    </div>
+
+    <div class="profile">
+      <div class="avatar profile-avatar">{% if avatar %}<img src="/uploads/{{ avatar }}" alt="">{% else %}{{ username[0]|upper }}{% endif %}</div>
+      <div class="profile-meta"><b>{{ username }}</b><small><i class="online-indicator"></i> Мой профиль</small><a class="profile-settings-link" href="/profile">Настроить профиль</a></div>
+      <form class="logout-form" method="post" action="/logout"><button class="logout" type="submit" aria-label="Выйти" title="Выйти">↗</button></form>
+    </div>
+
+    <nav class="main-nav" aria-label="Основная навигация">
+      <button class="nav-item active" data-view="chats"><span class="nav-icon">▤</span><span>Сообщения</span><span class="nav-count" id="friends-count">0</span></button>
+      <button class="nav-item" data-view="friends"><span class="nav-icon">♧</span><span>Друзья</span></button>
+      <button class="nav-item" data-view="requests"><span class="nav-icon">↗</span><span>Заявки</span><span class="nav-count" id="requests-count">0</span></button>
+      <a class="nav-item nav-link" href="/cinema"><span class="nav-icon">▶</span><span>Совместный просмотр</span></a>
+      <a class="nav-item nav-link" href="/communities"><span class="nav-icon">◉</span><span>Сообщества</span></a>
+      <a class="nav-item nav-link" href="/music"><span class="nav-icon">♫</span><span>Музыка</span></a>
+      <a class="nav-item nav-link" href="/profile"><span class="nav-icon">◎</span><span>Профиль</span></a>
+      {% if role in ['admin','moderator'] %}<a class="nav-item nav-link" href="/admin"><span class="nav-icon">⚙</span><span>Модерация</span></a>{% endif %}
+    </nav>
+
+    <div class="list-heading"><div><span id="list-title">Последние диалоги</span><small id="list-subtitle">Твои контакты</small></div><button id="new-chat" class="icon-button" type="button" title="Найти пользователя">＋</button></div>
+    <label class="search-wrap"><span>⌕</span><input id="search" class="search" placeholder="Поиск людей и диалогов..." autocomplete="off"></label>
+    <div id="users" class="users"><p class="muted pad">Загрузка...</p></div>
+
+    <section class="request-drawer" id="friend-request-section">
+      <div class="section-title">ЗАЯВКИ В ДРУЗЬЯ</div>
+      <div id="friend-requests" class="request-list"><p class="muted pad">Нет новых заявок</p></div>
+    </section>
+    <section class="request-drawer">
+      <div class="section-title">ПРИГЛАШЕНИЯ В КИНОЗАЛ</div>
+      <div id="watch-requests" class="request-list"><p class="muted pad">Нет предложений</p></div>
+    </section>
+    <div class="side-foot"><span class="status-pulse"></span> NEXUS PRIVATE SPACE <span>v7</span></div>
+  </aside>
+
+  <main class="conversation">
+    <header class="topbar">
+      <button id="mobile-back" class="mobile-back" type="button" aria-label="Назад к списку">‹</button>
+      <div class="chat-person"><div id="chat-avatar" class="avatar chat-avatar">✦</div><div><div id="chat-title" class="chat-title">Выбери собеседника</div><div id="chat-status" class="muted">Твои сообщения появятся здесь</div></div></div>
+      <div class="call-actions">
+        <a class="cinema-nav" href="/cinema">Кинозал</a>
+        <button id="voice" title="Аудиозвонок" aria-label="Аудиозвонок" disabled>☎</button>
+        <button id="video" title="Видеозвонок" aria-label="Видеозвонок" disabled>▣</button>
+        <button id="watch-invite" class="watch-invite" title="Предложить совместный просмотр" disabled><span>▶</span> Смотреть вместе</button>
+      </div>
+    </header>
+
+    <div id="empty" class="empty">
+      <div class="empty-art"><div class="empty-orbit">✦</div><div class="empty-bubble">•••</div></div>
+      <h2>Твоя связь без границ</h2>
+      <p>Выбери диалог слева или найди друга, чтобы начать общение.</p>
+      <button id="empty-find" class="primary-btn" type="button">Найти собеседника</button>
+    </div>
+    <div id="messages" class="messages"></div>
+    <form id="send-form" class="composer">
+      <button class="attach-button" type="button" title="Вложения скоро появятся" disabled>＋</button>
+      <input id="message" maxlength="4000" placeholder="Написать сообщение..." autocomplete="off" disabled>
+      <button id="send" class="send" disabled aria-label="Отправить">➤</button>
+    </form>
+  </main>
+</div>
+
 <div id="call-panel" class="call-panel hidden"><div id="call-label">Звонок</div><video id="remote-video" autoplay playsinline></video><video id="local-video" autoplay muted playsinline></video><button id="accept-call" class="primary hidden">Принять</button><button id="hangup" class="danger">Завершить</button></div>
-<script>window.NEXUS_USER_ID={{user_id}};window.NEXUS_USERNAME={{username|tojson}};</script><script src="/static/app.js"></script></body></html>
+<script>window.NEXUS_USER_ID={{user_id}};window.NEXUS_USERNAME={{username|tojson}};</script>
+<script src="/static/app.js"></script>
+</body>
+</html>
