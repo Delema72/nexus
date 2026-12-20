@@ -1,0 +1,7 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NEXUS</title><link rel="stylesheet" href="/static/style.css"></head>
+<body class="auth-page"><main class="auth-card"><div class="brand">N<span>✦</span>XUS</div><p class="eyebrow">PRIVATE COMMUNICATION</p>
+<h1>{{ 'Создать аккаунт' if mode == 'register' else 'С возвращением' }}</h1><p class="muted">{{ 'Зарегистрируйся, чтобы начать общение.' if mode == 'register' else 'Войди в свой аккаунт.' }}</p>
+{% with msgs = get_flashed_messages() %}{% if msgs %}<div class="notice">{% for m in msgs %}{{m}}{% endfor %}</div>{% endif %}{% endwith %}
+<form method="post"><label>Логин</label><input name="username" minlength="3" maxlength="24" autocomplete="username" required placeholder="your_name"><label>Пароль</label><input name="password" type="password" minlength="8" autocomplete="{{ 'new-password' if mode == 'register' else 'current-password' }}" required placeholder="Минимум 8 символов"><button class="primary" type="submit">{{ 'Зарегистрироваться' if mode == 'register' else 'Войти' }}</button></form>
+<p class="switch">{{ 'Уже есть аккаунт?' if mode == 'register' else 'Нет аккаунта?' }} <a href="{{ url_for('login' if mode == 'register' else 'register') }}">{{ 'Войти' if mode == 'register' else 'Создать' }}</a></p></main></body></html>
