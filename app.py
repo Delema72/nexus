@@ -111,6 +111,11 @@ def init_db():
             FOREIGN KEY(room_code) REFERENCES cinema_rooms(code) ON DELETE CASCADE,
             FOREIGN KEY(user_id) REFERENCES users(id)
         )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS friendships (user_low INTEGER NOT NULL,user_high INTEGER NOT NULL,created_at TEXT NOT NULL,PRIMARY KEY(user_low,user_high),CHECK(user_low<user_high),FOREIGN KEY(user_low) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(user_high) REFERENCES users(id) ON DELETE CASCADE)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS friend_requests (id INTEGER PRIMARY KEY AUTOINCREMENT,sender_id INTEGER NOT NULL,recipient_id INTEGER NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(sender_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(recipient_id) REFERENCES users(id) ON DELETE CASCADE)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS friend_requests_recipient ON friend_requests(recipient_id,status,id)")
+        conn.execute("""CREATE TABLE IF NOT EXISTS watch_requests (id INTEGER PRIMARY KEY AUTOINCREMENT,sender_id INTEGER NOT NULL,recipient_id INTEGER NOT NULL,room_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(sender_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(recipient_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(room_code) REFERENCES cinema_rooms(code) ON DELETE CASCADE)""")
+        conn.execute("CREATE INDEX IF NOT EXISTS watch_requests_recipient ON watch_requests(recipient_id,status,id)")
 
 
 def logged_in(fn):
@@ -275,19 +280,115 @@ def rtc_config():
     return jsonify(iceServers=servers)
 
 
+def are_friends(conn, a, b):
+    low, high = sorted((int(a), int(b)))
+    return conn.execute("SELECT 1 FROM friendships WHERE user_low=? AND user_high=?", (low, high)).fetchone() is not None
+
+
 @app.get("/api/users")
 @logged_in
 def api_users():
-    user_id = session["user_id"]
+    me=session["user_id"]; query=request.args.get("q", "").strip()[:40]
     with db() as conn:
-        rows = conn.execute(
-            "SELECT id, username FROM users WHERE id<>? ORDER BY username COLLATE NOCASE",
-            (user_id,),
-        ).fetchall()
-    return jsonify([
-        {"id": row["id"], "username": row["username"], "online": bool(online.get(row["id"]))}
-        for row in rows
-    ])
+        if query:
+            rows=conn.execute("""SELECT u.id,u.username,CASE WHEN f.user_low IS NOT NULL THEN 'friend' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=u.id AND r.recipient_id=?) THEN 'incoming' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=? AND r.recipient_id=u.id) THEN 'outgoing' ELSE 'none' END relation FROM users u LEFT JOIN friendships f ON f.user_low=MIN(u.id,?) AND f.user_high=MAX(u.id,?) WHERE u.id<>? AND u.username LIKE ? COLLATE NOCASE ORDER BY u.username COLLATE NOCASE LIMIT 60""",(me,me,me,me,me,f"%{query}%")).fetchall()
+        else:
+            rows=conn.execute("SELECT u.id,u.username,'friend' relation FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=? THEN f.user_high ELSE f.user_low END WHERE f.user_low=? OR f.user_high=? ORDER BY u.username COLLATE NOCASE",(me,me,me)).fetchall()
+    return jsonify([{"id":r["id"],"username":r["username"],"relation":r["relation"],"online":bool(online.get(r["id"]))} for r in rows])
+
+
+@app.get("/api/friends/requests")
+@logged_in
+def friend_requests_list():
+    me=session["user_id"]
+    with db() as conn:
+        rows=conn.execute("SELECT r.id,r.sender_id,u.username FROM friend_requests r JOIN users u ON u.id=r.sender_id WHERE r.recipient_id=? AND r.status='pending' ORDER BY r.id DESC",(me,)).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.post("/api/friends/request")
+@logged_in
+def friend_request_create():
+    me=session["user_id"]; data=request.get_json(silent=True) or {}
+    try: target=int(data.get("user_id"))
+    except (TypeError,ValueError): return jsonify(error="Некорректный пользователь"),400
+    if target==me or not user_exists(target): return jsonify(error="Пользователь не найден"),404
+    now=utc_now()
+    with db() as conn:
+        if are_friends(conn,me,target): return jsonify(error="Вы уже друзья"),409
+        reverse=conn.execute("SELECT id FROM friend_requests WHERE sender_id=? AND recipient_id=? AND status='pending'",(target,me)).fetchone()
+        if reverse: return jsonify(error="Пользователь уже отправил вам заявку. Примите её во входящих."),409
+        if conn.execute("SELECT 1 FROM friend_requests WHERE sender_id=? AND recipient_id=? AND status='pending'",(me,target)).fetchone(): return jsonify(error="Заявка уже отправлена"),409
+        cur=conn.execute("INSERT INTO friend_requests(sender_id,recipient_id,status,created_at,updated_at) VALUES(?,?,'pending',?,?)",(me,target,now,now))
+        uname=conn.execute("SELECT username FROM users WHERE id=?",(me,)).fetchone()[0]
+    socketio.emit("friend_request_received",{"id":cur.lastrowid,"sender_id":me,"sender_name":uname},room=f"user:{target}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/friends/respond")
+@logged_in
+def friend_request_respond():
+    me=session["user_id"]; data=request.get_json(silent=True) or {}
+    try: rid=int(data.get("request_id"))
+    except (TypeError,ValueError): return jsonify(error="Некорректная заявка"),400
+    action=data.get("action")
+    if action not in ("accept","decline"): return jsonify(error="Некорректное действие"),400
+    now=utc_now()
+    with db() as conn:
+        row=conn.execute("SELECT sender_id FROM friend_requests WHERE id=? AND recipient_id=? AND status='pending'",(rid,me)).fetchone()
+        if not row: return jsonify(error="Заявка не найдена"),404
+        sender=row["sender_id"]; conn.execute("UPDATE friend_requests SET status=?,updated_at=? WHERE id=?",("accepted" if action=="accept" else "declined",now,rid))
+        if action=="accept":
+            low,high=sorted((me,sender)); conn.execute("INSERT OR IGNORE INTO friendships(user_low,user_high,created_at) VALUES(?,?,?)",(low,high,now))
+    socketio.emit("friend_list_changed",{},room=f"user:{sender}"); socketio.emit("friend_list_changed",{},room=f"user:{me}")
+    return jsonify(ok=True)
+
+
+@app.get("/api/watch/requests")
+@logged_in
+def watch_requests_list():
+    me=session["user_id"]
+    with db() as conn:
+        rows=conn.execute("SELECT r.id,r.sender_id,r.room_code,u.username FROM watch_requests r JOIN users u ON u.id=r.sender_id WHERE r.recipient_id=? AND r.status='pending' ORDER BY r.id DESC",(me,)).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.post("/api/watch/request")
+@logged_in
+def watch_request_create():
+    me=session["user_id"]; data=request.get_json(silent=True) or {}
+    try: target=int(data.get("user_id"))
+    except (TypeError,ValueError): return jsonify(error="Некорректный пользователь"),400
+    code=str(data.get("room_code","")).upper()[:16]
+    if target==me or not user_exists(target): return jsonify(error="Пользователь не найден"),404
+    with db() as conn:
+        if not are_friends(conn,me,target): return jsonify(error="Приглашать можно только друзей"),403
+        room=conn.execute("SELECT owner_id FROM cinema_rooms WHERE code=?",(code,)).fetchone()
+        if not room or room["owner_id"]!=me: return jsonify(error="Создайте свой кинозал перед отправкой предложения"),400
+        now=utc_now(); conn.execute("UPDATE watch_requests SET status='cancelled',updated_at=? WHERE sender_id=? AND recipient_id=? AND status='pending'",(now,me,target))
+        cur=conn.execute("INSERT INTO watch_requests(sender_id,recipient_id,room_code,status,created_at,updated_at) VALUES(?,?,?,'pending',?,?)",(me,target,code,now,now))
+        uname=conn.execute("SELECT username FROM users WHERE id=?",(me,)).fetchone()[0]
+    socketio.emit("watch_request_received",{"id":cur.lastrowid,"sender_id":me,"sender_name":uname,"room_code":code},room=f"user:{target}")
+    return jsonify(ok=True)
+
+
+@app.post("/api/watch/respond")
+@logged_in
+def watch_request_respond():
+    me=session["user_id"]; data=request.get_json(silent=True) or {}
+    try: rid=int(data.get("request_id"))
+    except (TypeError,ValueError): return jsonify(error="Некорректная заявка"),400
+    action=data.get("action")
+    if action not in ("accept","decline"): return jsonify(error="Некорректное действие"),400
+    with db() as conn:
+        row=conn.execute("SELECT sender_id,room_code FROM watch_requests WHERE id=? AND recipient_id=? AND status='pending'",(rid,me)).fetchone()
+        if not row: return jsonify(error="Предложение не найдено"),404
+        valid=conn.execute("SELECT 1 FROM cinema_rooms WHERE code=?",(row["room_code"],)).fetchone()
+        status="accepted" if action=="accept" and valid else "declined"
+        conn.execute("UPDATE watch_requests SET status=?,updated_at=? WHERE id=?",(status,utc_now(),rid))
+        sender=row["sender_id"]; code=row["room_code"]
+    socketio.emit("watch_request_updated", {"status":status,"user_id":me}, room=f"user:{sender}")
+    return jsonify(ok=True,room_url=url_for("cinema",room=code,_external=True) if status=="accepted" else None)
 
 
 @app.get("/api/messages/<int:other>")
@@ -297,6 +398,8 @@ def api_messages(other):
     if other == me or not user_exists(other):
         return jsonify({"error": "Пользователь не найден"}), 404
     with db() as conn:
+        if not are_friends(conn, me, other):
+            return jsonify({"error": "Сначала добавьте пользователя в друзья"}), 403
         rows = conn.execute("""
             SELECT id, sender_id, recipient_id, body, created_at
             FROM (
@@ -367,6 +470,9 @@ def send_message(data):
 
     now = utc_now()
     with db() as conn:
+        if not are_friends(conn, me, target):
+            emit("message_error", {"message": "Переписка доступна только между друзьями"})
+            return
         cur = conn.execute(
             "INSERT INTO messages(sender_id,recipient_id,body,created_at) VALUES(?,?,?,?)",
             (me, target, body, now),

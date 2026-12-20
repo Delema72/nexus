@@ -48,3 +48,13 @@ LATEST FIXES IN THIS BUILD
 
 VALIDATION NOTE
 Python compilation and both JavaScript syntax checks passed for this archive. Flask runtime tests could not be run in this environment because Flask dependencies were unavailable and package installation was blocked by network access. Full two-device WebRTC/video tests were not run. Configure TURN for dependable calling and test with two real devices before treating voice as production-ready.
+
+
+FRIENDS AND WATCH INVITATIONS
+- The default sidebar list shows accepted friends only.
+- Search finds other registered users; send a friend request from the result.
+- The recipient can accept or decline. Direct messages and calls are available only after friendship is accepted.
+- In a friend's chat, use "Смотреть вместе" to create a cinema room and send a watch invitation.
+- The invited friend can accept or decline the request in the messenger. Accepting opens the same room.
+- Either friend can initiate a watch request; the feature is symmetric.
+- Friendships and requests are stored in SQLite and survive app restarts when a persistent disk is configured.
