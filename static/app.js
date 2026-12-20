@@ -22,43 +22,86 @@ function esc(s) {
 
 async function loadUsers() {
     try {
-        const response = await fetch('/api/users');
+        const q = $('search').value.trim();
+        const response = await fetch('/api/users' + (q ? '?q=' + encodeURIComponent(q) : ''));
         if (!response.ok) throw new Error('Ошибка загрузки');
-
         users = await response.json();
         renderUsers();
     } catch (e) {
-        $('users').innerHTML =
-            '<p class="muted pad">Не удалось загрузить пользователей</p>';
+        $('users').innerHTML = '<p class="muted pad">Не удалось загрузить пользователей</p>';
     }
 }
 
 function renderUsers() {
-    const q = $('search').value.toLowerCase();
-
-    $('users').innerHTML = users
-        .filter(u => u.username.toLowerCase().includes(q))
-        .map(u => `
-            <button class="user ${selected && selected.id === u.id ? 'active' : ''}"
-                    data-id="${u.id}">
-                <span class="avatar">${esc(u.username[0].toUpperCase())}</span>
-                <span>
-                    ${esc(u.username)}
-                    <small>${u.online ? 'В сети' : 'Не в сети'}</small>
-                </span>
-                <i class="dot ${u.online ? 'on' : ''}"></i>
-            </button>
-        `).join('') ||
-        '<p class="muted pad">Пока никого нет. Зарегистрируй второй аккаунт.</p>';
-
-    document.querySelectorAll('.user').forEach(button => {
-        button.onclick = () => selectUser(Number(button.dataset.id));
-    });
+    const q = $('search').value.trim();
+    $('users').innerHTML = users.map(u => {
+        const active = selected && selected.id === u.id;
+        let action = '';
+        if (u.relation === 'none') action = `<button class="mini-action" data-action="add" data-id="${u.id}">Добавить</button>`;
+        else if (u.relation === 'outgoing') action = '<small class="relation-note">Заявка отправлена</small>';
+        else if (u.relation === 'incoming') action = '<small class="relation-note">Есть ваша заявка</small>';
+        return `<div class="user-row"><button class="user ${active ? 'active' : ''}" data-action="open" data-id="${u.id}"><span class="avatar">${esc(u.username[0].toUpperCase())}</span><span>${esc(u.username)}<small>${u.relation === 'friend' ? (u.online ? 'В сети' : 'Не в сети') : 'Не в друзьях'}</small></span><i class="dot ${u.online ? 'on' : ''}"></i></button>${action}</div>`;
+    }).join('') || `<p class="muted pad">${q ? 'Никого не нашли.' : 'Пока нет друзей. Найди пользователя через поиск выше.'}</p>`;
 }
+
+async function apiPost(url, data) {
+    const response = await fetch(url, {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+    const result = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(result.error || 'Не удалось выполнить действие');
+    return result;
+}
+
+async function loadRequests() {
+    try {
+        const [friends, watches] = await Promise.all([
+            fetch('/api/friends/requests').then(r => r.json()),
+            fetch('/api/watch/requests').then(r => r.json())
+        ]);
+        $('friend-requests').innerHTML = friends.map(r => `<div class="request-item"><b>${esc(r.username)}</b><div><button class="mini-action accept" data-request="${r.id}" data-kind="friend" data-answer="accept">Принять</button><button class="mini-action decline" data-request="${r.id}" data-kind="friend" data-answer="decline">Отклонить</button></div></div>`).join('') || '<p class="muted pad">Нет новых заявок</p>';
+        $('watch-requests').innerHTML = watches.map(r => `<div class="request-item"><b>${esc(r.username)}</b><small>Зовёт смотреть вместе</small><div><button class="mini-action accept" data-request="${r.id}" data-kind="watch" data-answer="accept" data-room="${esc(r.room_code)}">Принять</button><button class="mini-action decline" data-request="${r.id}" data-kind="watch" data-answer="decline">Отказать</button></div></div>`).join('') || '<p class="muted pad">Нет предложений</p>';
+    } catch(e) { console.error(e); }
+}
+
+$('users').addEventListener('click', async e => {
+    const button = e.target.closest('button[data-action]');
+    if (!button) return;
+    const id = Number(button.dataset.id);
+    if (button.dataset.action === 'open') return selectUser(id);
+    try {
+        await apiPost('/api/friends/request', {user_id:id});
+        button.textContent = 'Отправлено'; button.disabled = true;
+        await loadUsers();
+    } catch(err) { alert(err.message); }
+});
+
+$('friend-requests').addEventListener('click', async e => {
+    const b=e.target.closest('button[data-request]'); if(!b)return;
+    try { await apiPost('/api/friends/respond',{request_id:Number(b.dataset.request),action:b.dataset.answer}); await loadRequests(); await loadUsers(); }
+    catch(err){alert(err.message);}
+});
+
+$('watch-requests').addEventListener('click', async e => {
+    const b=e.target.closest('button[data-request]'); if(!b)return;
+    try {
+        const result=await apiPost('/api/watch/respond',{request_id:Number(b.dataset.request),action:b.dataset.answer});
+        await loadRequests();
+        if(result.room_url) location.href=result.room_url;
+    } catch(err){alert(err.message);}
+});
+
+$('watch-invite').addEventListener('click', async () => {
+    if (!selected || selected.relation !== 'friend') return;
+    const button=$('watch-invite'); button.disabled=true;
+    try {
+        const room=await apiPost('/api/cinema/rooms',{});
+        await apiPost('/api/watch/request',{user_id:selected.id,room_code:room.code});
+        location.href=room.url;
+    } catch(err) { alert(err.message); button.disabled=false; }
+});
 
 async function selectUser(id) {
     selected = users.find(u => u.id === id);
-    if (!selected) return;
+    if (!selected || selected.relation !== 'friend') return;
 
     $('chat-title').textContent = selected.username;
     $('chat-status').textContent = selected.online ? 'В сети' : 'Не в сети';
@@ -67,6 +110,7 @@ async function selectUser(id) {
     $('send').disabled = false;
     $('voice').disabled = false;
     $('video').disabled = false;
+    $('watch-invite').disabled = false;
 
     $('empty').classList.add('hidden');
     $('messages').innerHTML = '';
@@ -98,7 +142,8 @@ function addMessage(m) {
     $('messages').scrollTop = $('messages').scrollHeight;
 }
 
-$('search').addEventListener('input', renderUsers);
+let searchTimer;
+$('search').addEventListener('input', () => { clearTimeout(searchTimer); searchTimer=setTimeout(loadUsers,180); });
 
 $('send-form').addEventListener('submit', e => {
     e.preventDefault();
@@ -138,8 +183,13 @@ socket.on('presence', p => {
     }
 });
 
-socket.on('connect', loadUsers);
-loadUsers();
+socket.on('connect', () => { loadUsers(); loadRequests(); });
+socket.on('friend_request_received', d => { loadRequests(); alert(`${d.sender_name} отправил заявку в друзья`); });
+socket.on('friend_list_changed', () => { loadUsers(); loadRequests(); });
+socket.on('watch_request_received', d => { loadRequests(); alert(`${d.sender_name} предлагает совместный просмотр`); });
+socket.on('watch_request_updated', d => { loadRequests(); if (d.status === 'accepted') alert('Друг принял предложение о совместном просмотре.'); else if (d.status === 'declined') alert('Друг отклонил предложение о просмотре.'); });
+socket.on('message_error', d => alert(d.message || 'Сообщение не отправлено'));
+loadUsers(); loadRequests();
 
 function showCall(label) {
     $('call-panel').classList.remove('hidden');

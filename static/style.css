@@ -99,3 +99,18 @@
  .room-chat-messages{height:min(32vh,260px);min-height:130px}
  .background-note{font-size:11px}
 }
+
+/* Friends, approvals and watch-party invitations */
+.request-list{display:flex;flex-direction:column;gap:7px;max-height:190px;overflow:auto;margin:4px 0 8px}
+.request-item{padding:10px;background:#202229;border:1px solid #343741;border-radius:11px;display:flex;flex-direction:column;gap:7px;font-size:12px}
+.request-item small,.relation-note{color:#9699a3;font-size:10px}
+.request-item>div{display:flex;gap:6px;flex-wrap:wrap}
+.user-row{display:flex;align-items:center;gap:5px;margin:3px 0}
+.user-row .user{flex:1;min-width:0}
+.mini-action{border:1px solid #484b55;border-radius:8px;background:#30333b;color:#eee;padding:7px 9px;font-size:10px;cursor:pointer;white-space:nowrap}
+.mini-action.accept{background:#e5e5e8;color:#17181b;border-color:#e5e5e8}
+.mini-action.decline{color:#f0a3a8}
+.mini-action:disabled{opacity:.55}
+.watch-invite{border:1px solid #454750;border-radius:12px;background:#e6e6e8;color:#17181b;padding:9px 12px;font-weight:700;white-space:nowrap}
+.watch-invite:disabled{opacity:.35}
+@media(max-width:680px){.request-item{padding:7px;font-size:10px}.mini-action{padding:6px;font-size:9px}.watch-invite{font-size:10px;padding:8px}.call-actions{gap:5px}.call-actions button{width:34px;height:36px}}
