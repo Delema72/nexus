@@ -15,7 +15,7 @@
     <h1>{{ 'Создать аккаунт' if mode == 'register' else 'С возвращением' }}</h1>
 
     <p class="muted">
-        {{ 'Зарегистрируйся, чтобы начать общение.' if mode == 'register' else 'Войди в свой аккаунт.' }}
+        {{ 'Укажи электронную почту для аккаунта. Подтверждение пока не требуется.' if mode == 'register' else 'Войди в свой аккаунт.' }}
     </p>
 
     {% with msgs = get_flashed_messages() %}
@@ -37,13 +37,19 @@
                required
                placeholder="your_name">
 
+        {% if mode == 'register' %}
+        <label>Электронная почта</label>
+        <input name="email" type="email" autocomplete="email" required placeholder="name@example.com">
+        <label class="consent-row"><input type="checkbox" name="email_marketing" value="yes"> <span>Хочу получать новости и обновления NEXUS на электронную почту (необязательно).</span></label>
+        {% endif %}
+
         <label>Пароль</label>
         <input name="password"
                type="password"
-               minlength="8"
+               minlength="10"
                autocomplete="{{ 'new-password' if mode == 'register' else 'current-password' }}"
                required
-               placeholder="Минимум 8 символов">
+               placeholder="Минимум 10 символов">
 
         <button class="primary" type="submit">
             {{ 'Зарегистрироваться' if mode == 'register' else 'Войти' }}

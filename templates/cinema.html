@@ -76,6 +76,26 @@
         </div>
         <p class="source-hint" id="source-hint">Поддерживаются общедоступные видео, для которых разрешено встраивание.</p>
       </div>
+      <section class="room-tools">
+        <div class="side-card voice-card">
+          <div class="side-card-head"><b>Голосовая связь</b><span id="voice-status">Не подключено</span></div>
+          <p class="muted small-copy">Включи микрофон, чтобы разговаривать во время фильма.</p>
+          <div class="voice-actions">
+            <button id="voice-connect" class="primary-btn">Подключить голос</button>
+            <button id="mic-toggle" class="secondary-btn" disabled>Включить микрофон</button>
+            <button id="speaker-toggle" class="secondary-btn" disabled>Звук собеседников: вкл.</button>
+          </div>
+          <div id="remote-audio" class="remote-audio"></div>
+        </div>
+        <div class="side-card room-chat-card">
+          <div class="side-card-head"><b>Чат комнаты</b><span>LIVE</span></div>
+          <div id="room-chat-messages" class="room-chat-messages" aria-live="polite"></div>
+          <form id="room-chat-form" class="room-chat-form">
+            <input id="room-chat-input" maxlength="1500" placeholder="Написать сообщение..." autocomplete="off">
+            <button class="primary-btn" type="submit">Отправить</button>
+          </form>
+        </div>
+      </section>
       <div class="background-note">
         <b>Фоновый режим</b>
         <span>При сворачивании NEXUS сохраняет позицию и синхронизирует её после возвращения. Продолжение звука при блокировке экрана зависит от iOS и самого видеосервиса; принудительно обойти ограничения YouTube/VK браузер не позволяет.</span>
