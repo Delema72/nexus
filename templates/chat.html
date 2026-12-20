@@ -12,7 +12,7 @@
 <div class="app-shell">
   <aside class="sidebar">
     <div class="sidebar-head">
-      <a class="brand" href="/">NEXUS<span>✦</span></a>
+      <a class="brand" href="/feed">NEXUS<span>✦</span></a>
       <span class="brand-caption">ТВОЁ ОБЩЕНИЕ</span>
     </div>
 
@@ -75,6 +75,12 @@
   </main>
 </div>
 
+<nav class="bottom-nav chat-bottom-nav" aria-label="Основная навигация">
+  <a class="bottom-item" href="/feed"><span>⌂</span><small>Лента</small></a>
+  <a class="bottom-item active" href="/chat"><span>▢</span><small>Сообщения</small></a>
+  <a class="bottom-item" href="/chat?view=friends"><span>♧</span><small>Друзья</small></a>
+  <a class="bottom-item" href="/communities"><span>▦</span><small>Другое</small></a>
+</nav>
 <div id="call-panel" class="call-panel hidden"><div id="call-label">Звонок</div><video id="remote-video" autoplay playsinline></video><video id="local-video" autoplay muted playsinline></video><button id="accept-call" class="primary hidden">Принять</button><button id="hangup" class="danger">Завершить</button></div>
 <script>window.NEXUS_USER_ID={{user_id}};window.NEXUS_USERNAME={{username|tojson}};</script>
 <script src="/static/app.js"></script>

@@ -46,10 +46,10 @@
         <label>Пароль</label>
         <input name="password"
                type="password"
-               minlength="10"
+               minlength="6"
                autocomplete="{{ 'new-password' if mode == 'register' else 'current-password' }}"
                required
-               placeholder="Минимум 10 символов">
+               placeholder="Минимум 6 символов">
 
         <button class="primary" type="submit">
             {{ 'Зарегистрироваться' if mode == 'register' else 'Войти' }}

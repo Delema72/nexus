@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#202226">
+<title>NEXUS — Лента</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="nexus-page">
+<div class="nexus-app">
+  <header class="nexus-topbar">
+    <a class="top-action other-action" href="/communities" aria-label="Другое"><span>◉</span></a>
+    <a class="nexus-wordmark" href="/feed">NEXUS</a>
+    <div class="top-right">
+      <button class="top-action notification-action" type="button" aria-label="Уведомления" onclick="document.getElementById('notice-panel').classList.toggle('show')">♧<i></i></button>
+      <a class="top-action profile-action" href="/profile" aria-label="Мой профиль">
+        {% if user.avatar %}<img src="/uploads/{{ user.avatar }}" alt="">{% else %}<span>{{ (user.display_name or user.username)[0]|upper }}</span>{% endif %}
+      </a>
+    </div>
+  </header>
+  <div class="notice-panel" id="notice-panel">
+    <b>Уведомления</b>
+    <p>Здесь будут заявки в друзья, приглашения и другие события.</p>
+    <a href="/chat?view=requests">Посмотреть заявки</a>
+  </div>
+  <main class="feed-main">
+    <div class="feed-heading"><div><span class="eyebrow">ТВОЙ МИР NEXUS</span><h1>Лента</h1><p>Новости и публикации друзей — в одном месте.</p></div><a class="feed-filter" href="/chat?view=friends">Друзья</a></div>
+    <section class="feed-empty-card">
+      <div class="empty-card-icon">✦</div>
+      <h2>Твоя лента начинается здесь</h2>
+      <p>Когда друзья начнут делиться фотографиями, видео и мыслями, их публикации появятся здесь.</p>
+      <a class="feed-primary" href="/chat?view=friends">Найти друзей</a>
+    </section>
+  </main>
+  <nav class="bottom-nav" aria-label="Основная навигация">
+    <a class="bottom-item active" href="/feed"><span>⌂</span><small>Лента</small></a>
+    <a class="bottom-item" href="/chat"><span>▢</span><small>Сообщения</small></a>
+    <a class="bottom-item" href="/chat?view=friends"><span>♧</span><small>Друзья</small></a>
+    <a class="bottom-item" href="/communities"><span>▦</span><small>Другое</small></a>
+  </nav>
+</div>
+</body>
+</html>
