@@ -233,6 +233,12 @@ def feed():
     return render_template("feed.html", user=profile_row, username=session["username"])
 
 
+@app.get("/other")
+@logged_in
+def other():
+    return render_template("other.html", username=session["username"])
+
+
 @app.get("/chat")
 @logged_in
 def chat():
