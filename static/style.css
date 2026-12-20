@@ -222,3 +222,36 @@ body{background:#1c1e22;color:#f1f2f4}
  .chat-page .composer{padding-bottom:12px}
  .chat-page .conversation{min-height:0}
 }
+
+/* Stage 1 navigation: persistent four-section bar on every main page */
+.bottom-nav{display:grid}
+.chat-bottom-nav{display:grid}
+.chat-page{padding-bottom:82px!important}
+.chat-page .app-shell{height:calc(100dvh - 82px)}
+.chat-page.chat-open .chat-bottom-nav{display:none}
+@supports(padding:max(0px)){
+ .bottom-nav{padding-bottom:max(8px,env(safe-area-inset-bottom))}
+}
+.section-page{padding-bottom:82px}
+.section-shell{min-height:calc(100dvh - 82px)}
+.section-bottom-nav{width:100%;max-width:1600px}
+.section-main{padding-bottom:110px}
+.other-main{min-height:calc(100dvh - 164px)}
+.other-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.other-card{display:flex;align-items:center;gap:15px;min-height:130px;padding:22px;background:#2a2e34;border:1px solid #3c414a;border-radius:20px;color:#f1f2f4;text-decoration:none;transition:transform .18s ease,border-color .18s ease,background .18s ease}
+.other-card:hover{transform:translateY(-2px);background:#30343b;border-color:#555b66}
+.other-card-icon{width:54px;height:54px;flex:0 0 54px;border-radius:17px;display:grid;place-items:center;background:#414650;color:#f1f2f4;font-size:26px}
+.other-card>span:nth-child(2){display:grid;gap:7px;min-width:0}
+.other-card b{font-size:16px}
+.other-card small{font-size:12px;line-height:1.5;color:#b1b6c0}
+.other-card>i{margin-left:auto;font-size:25px;color:#9da3ad;font-style:normal}
+.topbar-spacer{display:block}
+@media(max-width:680px){
+ .chat-page .app-shell{height:calc(100dvh - 82px)}
+ .chat-page .sidebar,.chat-page .conversation{height:calc(100dvh - 82px)}
+ .chat-page .side-foot{padding-bottom:8px}
+ .section-page{padding-bottom:82px}
+ .other-grid{grid-template-columns:1fr}
+ .other-card{min-height:108px;padding:17px}
+}
+@media(min-width:641px){.chat-open .mobile-back{display:block;width:32px;height:36px;border:0;background:transparent;color:#c5c9d1;font-size:30px;line-height:1;cursor:pointer}}
