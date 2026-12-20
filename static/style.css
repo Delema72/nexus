@@ -72,3 +72,30 @@
  .cinema-side{grid-template-columns:1fr}.cinema-side .side-card:last-child{grid-column:auto}
  .join-row{flex-direction:column}.join-row button{width:100%}
 }
+
+/* Watch-party voice and room chat */
+.room-tools{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}.voice-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:13px}.mic-on{background:#a83c48!important;color:#fff!important}.remote-audio{display:flex;flex-direction:column;gap:7px;margin-top:12px}.remote-audio-item{display:flex;align-items:center;justify-content:space-between;gap:8px;color:#c7c8ce;font-size:12px}.remote-audio-item audio{width:125px;height:30px}.room-chat-card{min-height:260px;display:flex;flex-direction:column}.room-chat-messages{height:180px;overflow:auto;display:flex;flex-direction:column;gap:9px;padding:8px 2px}.room-chat-line{display:flex;flex-direction:column;gap:3px;font-size:12px;overflow-wrap:anywhere}.room-chat-line b{color:#c7c8ce}.room-chat-line span{color:#92949d;line-height:1.4}.room-chat-form{display:flex;gap:7px;margin-top:auto}.room-chat-form input{flex:1;min-width:0;background:#101115;border:1px solid #3b3d46;border-radius:10px;padding:11px;color:#fff}.room-chat-form button{padding:10px 12px}.voice-card,.room-chat-card{min-width:0}
+@media(max-width:900px){.room-tools{grid-template-columns:1fr}}
+@media(max-width:600px){.room-chat-form{flex-direction:column}.room-chat-form button{width:100%}.voice-actions>*{flex:1}.remote-audio-item audio{width:110px}}
+
+.auth-card .consent-row{display:flex;align-items:flex-start;gap:9px;font-size:12px;line-height:1.45;color:#9da0aa;margin:10px 0 2px}.auth-card .consent-row input{width:16px;min-width:16px;height:16px;padding:0;margin:1px 0;accent-color:#e6e6e8}.auth-card .consent-row span{flex:1}
+
+/* Final usability pass: larger touch targets and safe-area spacing on phones. */
+.cinema-page{padding-bottom:env(safe-area-inset-bottom)}
+.cinema-page button,.cinema-page input{min-height:42px}
+.cinema-page button:focus-visible,.cinema-page input:focus-visible{outline:2px solid #d9d9df;outline-offset:2px}
+.room-chat-messages{overscroll-behavior:contain}
+@media(max-width:600px){
+ .cinema-header{padding-top:env(safe-area-inset-top);height:calc(64px + env(safe-area-inset-top))}
+ .cinema-layout{padding-left:12px;padding-right:12px}
+ .player-controls{flex-wrap:wrap}
+ .player-controls #timeline{order:5;flex:0 0 100%;width:100%;margin:2px 0 4px}
+ .player-controls #time-current{margin-left:2px}
+ .source-panel,.side-card,.setup-card{border-radius:13px}
+ .room-tools{gap:10px}
+ .voice-actions{display:grid;grid-template-columns:1fr 1fr}
+ .voice-actions #voice-connect{grid-column:1/-1}
+ .voice-actions button{min-width:0;padding:11px 8px;font-size:12px}
+ .room-chat-messages{height:min(32vh,260px);min-height:130px}
+ .background-note{font-size:11px}
+}
