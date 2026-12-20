@@ -38,6 +38,8 @@ socketio = SocketIO(
     engineio_logger=False,
 )
 online = {}
+room_members = {}  # room code -> {user_id: set(socket sid)}
+sid_rooms = {}
 
 
 def db():
@@ -57,7 +59,26 @@ def init_db():
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             username TEXT UNIQUE NOT NULL COLLATE NOCASE,
             password_hash TEXT NOT NULL,
-            created_at TEXT NOT NULL
+            created_at TEXT NOT NULL,
+            email TEXT,
+            email_verified INTEGER NOT NULL DEFAULT 0,
+            email_marketing INTEGER NOT NULL DEFAULT 0
+        )""")
+        # Safe migration for databases created by earlier NEXUS builds.
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(users)").fetchall()}
+        if "email" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email TEXT")
+        if "email_verified" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
+        if "email_marketing" not in cols:
+            conn.execute("ALTER TABLE users ADD COLUMN email_marketing INTEGER NOT NULL DEFAULT 0")
+        conn.execute("UPDATE users SET email_verified=1 WHERE email_verified=0")
+        conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email IS NOT NULL")
+        conn.execute("""CREATE TABLE IF NOT EXISTS email_tokens (
+            user_id INTEGER PRIMARY KEY,
+            token_hash TEXT NOT NULL,
+            expires_at TEXT NOT NULL,
+            FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE
         )""")
         conn.execute("""CREATE TABLE IF NOT EXISTS messages (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -79,6 +100,16 @@ def init_db():
             state_json TEXT NOT NULL DEFAULT '{}',
             created_at TEXT NOT NULL,
             FOREIGN KEY(owner_id) REFERENCES users(id)
+        )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS cinema_messages (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            room_code TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            username TEXT NOT NULL,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY(room_code) REFERENCES cinema_rooms(code) ON DELETE CASCADE,
+            FOREIGN KEY(user_id) REFERENCES users(id)
         )""")
 
 
@@ -116,25 +147,26 @@ def index():
 def register():
     if request.method == "POST":
         name = request.form.get("username", "").strip()
+        email = request.form.get("email", "").strip().lower()
         password = request.form.get("password", "")
+        marketing_opt_in = 1 if request.form.get("email_marketing") == "yes" else 0
         if not (3 <= len(name) <= 24 and name.replace("_", "").isalnum()):
             flash("Логин: 3–24 символа, буквы, цифры и _")
-        elif len(password) < 8:
-            flash("Пароль должен быть не короче 8 символов.")
+        elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
+            flash("Укажи корректный адрес электронной почты.")
+        elif len(password) < 10:
+            flash("Пароль должен быть не короче 10 символов.")
         else:
             try:
                 with db() as conn:
-                    cur = conn.execute(
-                        "INSERT INTO users(username,password_hash,created_at) VALUES(?,?,?)",
-                        (name, generate_password_hash(password), utc_now()),
+                    conn.execute(
+                        "INSERT INTO users(username,password_hash,created_at,email,email_verified,email_marketing) VALUES(?,?,?,?,1,?)",
+                        (name, generate_password_hash(password), utc_now(), email, marketing_opt_in),
                     )
-                    user_id = cur.lastrowid
-                session.clear()
-                session["user_id"] = user_id
-                session["username"] = name
-                return redirect(url_for("chat"))
+                flash("Аккаунт создан. Теперь можно войти.")
+                return redirect(url_for("login"))
             except sqlite3.IntegrityError:
-                flash("Этот логин уже занят.")
+                flash("Такой логин или адрес почты уже зарегистрирован.")
     return render_template("auth.html", mode="register")
 
 
@@ -206,7 +238,7 @@ def cinema_create_room():
     with db() as conn:
         conn.execute(
             "INSERT INTO cinema_rooms(code,owner_id,created_at,state_json) VALUES(?,?,?,?)",
-            (code, session["user_id"], utc_now(), json.dumps({"playing": False, "currentTime": 0})),
+            (code, session["user_id"], utc_now(), json.dumps({"playing": False, "currentTime": 0, "updatedAt": datetime.now(timezone.utc).timestamp()})),
         )
     return jsonify(code=code, url=url_for("cinema", room=code, _external=True))
 
@@ -225,11 +257,22 @@ def cinema_get_room(code):
         state = json.loads(room["state_json"] or "{}")
     except (TypeError, ValueError):
         state = {}
+    participants = [{"id": uid, "name": get_username(uid)} for uid in room_members.get(room["code"], {})]
     return jsonify(
         code=room["code"], owner_id=room["owner_id"],
         source_type=room["source_type"], source_url=room["source_url"],
-        state=state, is_owner=room["owner_id"] == session["user_id"]
+        state=state, is_owner=room["owner_id"] == session["user_id"], participants=participants
     )
+
+
+@app.get("/api/rtc-config")
+@logged_in
+def rtc_config():
+    servers = [{"urls": ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]}]
+    turn_url = os.environ.get("TURN_URL")
+    if turn_url and os.environ.get("TURN_USERNAME") and os.environ.get("TURN_CREDENTIAL"):
+        servers.append({"urls": turn_url.split(","), "username": os.environ["TURN_USERNAME"], "credential": os.environ["TURN_CREDENTIAL"]})
+    return jsonify(iceServers=servers)
 
 
 @app.get("/api/users")
@@ -291,6 +334,15 @@ def connected(auth=None):
 @socketio.on("disconnect")
 def disconnected(reason=None):
     user_id = session.get("user_id")
+    for code in list(sid_rooms.pop(request.sid, set())):
+        members = room_members.get(code, {})
+        if user_id in members:
+            members[user_id].discard(request.sid)
+            if not members[user_id]:
+                members.pop(user_id, None)
+                emit("cinema_member_left", {"id": user_id}, room=f"cinema:{code}")
+        if not members:
+            room_members.pop(code, None)
     if user_id is None:
         return
     sockets = online.get(user_id, set())
@@ -351,6 +403,13 @@ def cinema_join(data):
         emit("cinema_error", {"message": "Кинозал не найден"})
         return
     join_room(f"cinema:{code}")
+    members = room_members.setdefault(code, {})
+    is_new_participant = session["user_id"] not in members
+    members.setdefault(session["user_id"], set()).add(request.sid)
+    sid_rooms.setdefault(request.sid, set()).add(code)
+    participants = [{"id": uid, "name": get_username(uid)} for uid in members]
+    if is_new_participant:
+        emit("cinema_member_joined", {"id": session["user_id"], "name": session.get("username")}, room=f"cinema:{code}", include_self=False)
     try:
         state = json.loads(room["state_json"] or "{}")
     except (TypeError, ValueError):
@@ -358,7 +417,7 @@ def cinema_join(data):
     emit("cinema_snapshot", {
         "code": code, "owner_id": room["owner_id"],
         "source_type": room["source_type"], "source_url": room["source_url"],
-        "state": state, "user_id": session["user_id"]
+        "state": state, "user_id": session["user_id"], "participants": participants
     })
 
 
@@ -380,7 +439,7 @@ def cinema_source(data):
             return
         conn.execute(
             "UPDATE cinema_rooms SET source_type=?,source_url=?,state_json=? WHERE code=?",
-            (source_type, source_url, json.dumps({"playing": False, "currentTime": 0}), code),
+            (source_type, source_url, json.dumps({"playing": False, "currentTime": 0, "updatedAt": datetime.now(timezone.utc).timestamp()}), code),
         )
     emit("cinema_source_changed", {
         "source_type": source_type, "source_url": source_url,
@@ -395,7 +454,7 @@ def cinema_control(data):
         return
     code = str(data.get("code", "")).upper()[:16]
     action = str(data.get("action", ""))
-    if action not in ("play", "pause", "seek"):
+    if action not in ("play", "pause", "seek") or me not in room_members.get(code, {}):
         return
     try:
         current = max(0.0, min(float(data.get("currentTime", 0)), 86400.0))
@@ -409,15 +468,67 @@ def cinema_control(data):
             state = json.loads(room["state_json"] or "{}")
         except (TypeError, ValueError):
             state = {}
+        now_ts = datetime.now(timezone.utc).timestamp()
+        was_playing = bool(state.get("playing", False))
         state["currentTime"] = current
-        state["playing"] = action != "pause"
-        state["updatedAt"] = datetime.now(timezone.utc).timestamp()
+        state["playing"] = False if action == "pause" else (True if action == "play" else was_playing)
+        state["updatedAt"] = now_ts
+        state["startedAt"] = now_ts if state["playing"] else None
         conn.execute("UPDATE cinema_rooms SET state_json=? WHERE code=?", (json.dumps(state), code))
     emit("cinema_remote_control", {
         "action": action, "currentTime": current,
         "playing": state["playing"], "updatedAt": state["updatedAt"],
         "from_id": me
     }, room=f"cinema:{code}", include_self=False)
+
+
+def get_username(uid):
+    with db() as conn:
+        row = conn.execute("SELECT username FROM users WHERE id=?", (uid,)).fetchone()
+    return row["username"] if row else "Участник"
+
+
+@app.get("/api/cinema/rooms/<code>/messages")
+@logged_in
+def cinema_room_messages(code):
+    code = code.upper()[:16]
+    user_id = session.get("user_id")
+    if user_id not in room_members.get(code, {}):
+        return jsonify(error="Сначала войдите в кинозал"), 403
+    with db() as conn:
+        rows = conn.execute("SELECT username,body,created_at FROM cinema_messages WHERE room_code=? ORDER BY id DESC LIMIT 100", (code.upper(),)).fetchall()
+    return jsonify([{"username":r["username"],"body":r["body"],"created_at":r["created_at"]} for r in reversed(rows)])
+
+
+@socketio.on("cinema_chat_message")
+def cinema_chat_message(data):
+    me = session.get("user_id")
+    if not me or not isinstance(data, dict): return
+    code = str(data.get("code", "")).upper()[:16]
+    body = str(data.get("body", "")).strip()[:1500]
+    if not body or request.sid not in [sid for sids in room_members.get(code, {}).values() for sid in sids]: return
+    username = session.get("username", "Участник")
+    now = utc_now()
+    with db() as conn:
+        conn.execute("INSERT INTO cinema_messages(room_code,user_id,username,body,created_at) VALUES(?,?,?,?,?)", (code,me,username,body,now))
+    emit("cinema_chat_message", {"username":username,"body":body,"created_at":now,"user_id":me}, room=f"cinema:{code}")
+
+
+@socketio.on("cinema_signal")
+def cinema_signal(data):
+    me = session.get("user_id")
+    if not me or not isinstance(data, dict): return
+    code = str(data.get("code", "")).upper()[:16]
+    try: target = int(data.get("target_id"))
+    except (TypeError, ValueError): return
+    members = room_members.get(code, {})
+    if me not in members or target not in members: return
+    payload = data.get("payload")
+    if not isinstance(payload, dict): return
+    signal = {"from_id":me,"from_name":session.get("username"),"payload":payload}
+    # Deliver only to this participant's sockets in this room, not every tab/account session.
+    for target_sid in list(members.get(target, set())):
+        emit("cinema_signal", signal, to=target_sid)
 
 
 def valid_target(data):

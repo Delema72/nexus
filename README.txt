@@ -1,60 +1,50 @@
-NEXUS Messenger — сборка для Render и локального запуска
+NEXUS Messenger + Watch Party
 
-Состав:
-- app.py — Flask + Flask-SocketIO, регистрация, вход, личные сообщения и сигналинг звонков.
-- templates/auth.html — единая страница регистрации/входа.
-- templates/chat.html — интерфейс чата.
-- static/style.css, static/app.js — оформление и клиентская логика.
-- render.yaml — настройки деплоя на Render.
-- requirements.txt — зависимости.
+DEPLOY
+1. Upload all files from this folder to the root of your GitHub repository.
+2. In Render use Python web service, build command: pip install -r requirements.txt
+3. Start command: gunicorn --worker-class gthread --workers 1 --threads 100 --bind 0.0.0.0:$PORT app:app
+4. Set a persistent disk and DATABASE_PATH=/var/data/nexus.db, mounted at /var/data. Without persistent storage, accounts and messages may disappear after redeploy/restart.
+5. Set SECRET_KEY to a long random secret. Keep COOKIE_SECURE=true for HTTPS.
 
-ДЕПЛОЙ НА RENDER
-1. Распакуйте архив на телефоне/компьютере.
-2. Загрузите ВСЕ файлы и папки в один GitHub-репозиторий. Не загружайте только app.py:
-   папки templates и static обязательны.
-3. В Render выберите New + → Blueprint и подключите этот репозиторий
-   (либо создайте Web Service вручную).
-4. Если создаёте Web Service вручную:
-   Build Command: pip install -r requirements.txt
-   Start Command: gunicorn --worker-class gthread --workers 1 --threads 100 --bind 0.0.0.0:$PORT app:app
-5. После деплоя откройте адрес Render. Проверка сервера: /health должна вернуть {"status":"ok"}.
+EMAIL
+Registration requires an email address, but email confirmation is currently disabled.
+No verification codes or emails are sent. The optional newsletter consent checkbox
+is separate and defaults to off. Existing accounts can log in without email verification.
+No SMTP environment variables are required.
 
-ЛОКАЛЬНЫЙ ЗАПУСК
-python -m pip install -r requirements.txt
-python app.py
-Откройте http://127.0.0.1:5001
+VOICE CHAT
+WebRTC peer-to-peer voice is included. STUN servers are configured by default. For reliable connections across restrictive mobile networks, configure a TURN relay:
+TURN_URL=turn:your-turn-host:3478
+TURN_USERNAME=your-turn-username
+TURN_CREDENTIAL=your-turn-credential
+A TURN service is not included; use a trusted provider or host coturn. Never publish TURN credentials in frontend code.
 
-ВАЖНО ПРО ХРАНЕНИЕ
-На бесплатном Render файловая система временная. SQLite-файл nexus.db может пропасть
-при перезапуске, новом деплое или переносе экземпляра. Для постоянного хранения
-нужен подключённый Persistent Disk (платный план) и переменная DATABASE_PATH,
-например /var/data/nexus.db, либо перенос базы на PostgreSQL.
-С одним процессом приложения работает локальный список присутствия. Поэтому в конфигурации
-оставлен один Gunicorn worker.
+WATCH PARTY
+- A room link invites participants.
+- YouTube IFrame Player API is used for YouTube videos.
+- VK embedded player/API is used where the video and VK permit embedding and remote control.
+- Play, pause, seek and room chat are relayed through Socket.IO.
+- Playback state is stored server-side with a timestamp. Other viewers do not depend on the room creator keeping their tab open.
 
-ЗВОНКИ
-Сигналинг WebRTC реализован, но для стабильных звонков между разными сетями нужен
-TURN-сервер и HTTPS. Встроенный STUN не гарантирует соединение в сетях с жёстким NAT.
-Браузер должен разрешить доступ к микрофону/камере.
+IMPORTANT BROWSER LIMITS
+No website can guarantee continuous video playback or microphone calling after an iPhone locks the screen or iOS suspends Safari. Screen Wake Lock only helps while the page is active and supported. Background audio/call behavior is controlled by iOS, browser policies and the embedded video provider. YouTube/VK may block embedding, autoplay, or remote control for individual videos. The app does not bypass those restrictions.
 
-БЕЗОПАСНОСТЬ
-Render Blueprint автоматически создаёт SECRET_KEY. Не публикуйте его и не вставляйте
-пароли/ключи в исходники. Для публичного использования дополнительно нужны защита
-от перебора паролей, ограничения частоты событий и резервное копирование базы.
+SECURITY / OPERATIONS
+- Use one Gunicorn worker for this in-memory Socket.IO presence implementation.
+- Use persistent disk/database backups for production.
+- Configure a TURN server for dependable WebRTC across NATs.
+- TURN is an external service and must be configured in Render for dependable voice connections.
 
+LATEST FIXES IN THIS BUILD
+- WebRTC ICE candidates are queued until the remote SDP is installed, avoiding a common race during call setup.
+- Voice can be disconnected explicitly; disconnecting also stops the local microphone and closes peer connections.
+- WebRTC signaling is delivered only to the target participant's active sockets in the current room.
+- Room chat history now requires the requester to have joined that room.
+- Rejoining the same room from another tab no longer creates a duplicate participant-joined event.
+- Guests see source selection disabled; only the room creator can change the video.
+- Mobile controls use larger touch targets and a full-width seek bar on narrow screens.
+- Joining a room no longer initializes the video player twice; room snapshots load a source only when it changes, avoiding duplicate-player races after reconnects.
 
-NEXUS CINEMA
-- Open /cinema after login.
-- Create a room and share the invite link.
-- Room owner selects YouTube or VK Video and pastes a supported video link.
-- YouTube uses the official YouTube IFrame Player API.
-- VK uses the VK embedded video player API where available.
-- Room play/pause/seek state is relayed with Socket.IO and stored in SQLite.
-
-BACKGROUND PLAYBACK LIMITATION
-The app keeps the room state and re-synchronizes after the browser returns to the foreground.
-It requests Screen Wake Lock while the page is visible to prevent the display from sleeping.
-iOS Safari and third-party embedded players can suspend playback/audio when the tab is backgrounded
-or the screen is locked. A website cannot override YouTube/VK DRM, browser, or operating-system
-background playback restrictions. Picture-in-Picture and background audio depend on the source
-player, browser, and device policy.
+VALIDATION NOTE
+Python compilation and both JavaScript syntax checks passed for this archive. Flask runtime tests could not be run in this environment because Flask dependencies were unavailable and package installation was blocked by network access. Full two-device WebRTC/video tests were not run. Configure TURN for dependable calling and test with two real devices before treating voice as production-ready.
