@@ -169,7 +169,7 @@ def health():
 
 @app.get("/")
 def index():
-    return redirect(url_for("chat") if session.get("user_id") else url_for("login"))
+    return redirect(url_for("feed") if session.get("user_id") else url_for("login"))
 
 
 @app.route("/register", methods=["GET", "POST"])
@@ -183,8 +183,8 @@ def register():
             flash("Логин: 3–24 символа, буквы, цифры и _")
         elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             flash("Укажи корректный адрес электронной почты.")
-        elif len(password) < 10:
-            flash("Пароль должен быть не короче 10 символов.")
+        elif len(password) < 6:
+            flash("Пароль должен быть не короче 6 символов.")
         else:
             try:
                 with db() as conn:
@@ -213,7 +213,7 @@ def login():
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
-            return redirect(url_for("chat"))
+            return redirect(url_for("feed"))
         flash("Неверный логин или пароль.")
     return render_template("auth.html", mode="login")
 
@@ -223,6 +223,14 @@ def login():
 def logout():
     session.clear()
     return redirect(url_for("login"))
+
+
+@app.get("/feed")
+@logged_in
+def feed():
+    with db() as conn:
+        profile_row = conn.execute("SELECT username,display_name,avatar FROM users WHERE id=?", (session["user_id"],)).fetchone()
+    return render_template("feed.html", user=profile_row, username=session["username"])
 
 
 @app.get("/chat")
