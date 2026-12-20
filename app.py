@@ -3,6 +3,9 @@ import sqlite3
 import json
 import secrets
 import re
+import urllib.parse
+import urllib.request
+import mimetypes
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
@@ -10,10 +13,13 @@ from pathlib import Path
 from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify
 from flask_socketio import SocketIO, emit, join_room
 from werkzeug.security import generate_password_hash, check_password_hash
+from werkzeug.utils import secure_filename
 
 BASE_DIR = Path(__file__).resolve().parent
 DATABASE_PATH = Path(os.environ.get("DATABASE_PATH", str(BASE_DIR / "nexus.db")))
 DATABASE_PATH.parent.mkdir(parents=True, exist_ok=True)
+UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", str(BASE_DIR / "uploads")))
+UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 app = Flask(__name__, template_folder="templates", static_folder="static")
 secret_key = os.environ.get("SECRET_KEY")
@@ -26,7 +32,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "true").lower() == "true",
-    MAX_CONTENT_LENGTH=1 * 1024 * 1024,
+    MAX_CONTENT_LENGTH=32 * 1024 * 1024,
 )
 
 # One process is intentional: online presence is held in memory.
@@ -72,6 +78,12 @@ def init_db():
             conn.execute("ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
         if "email_marketing" not in cols:
             conn.execute("ALTER TABLE users ADD COLUMN email_marketing INTEGER NOT NULL DEFAULT 0")
+        for col, definition in {"display_name":"TEXT", "bio":"TEXT NOT NULL DEFAULT ''", "avatar":"TEXT", "city":"TEXT", "website":"TEXT", "role":"TEXT NOT NULL DEFAULT 'user'", "is_banned":"INTEGER NOT NULL DEFAULT 0"}.items():
+            if col not in cols:
+                conn.execute(f"ALTER TABLE users ADD COLUMN {col} {definition}")
+        admin_names = [x.strip().lower() for x in os.environ.get("ADMIN_USERNAMES", "").split(",") if x.strip()]
+        for admin_name in admin_names:
+            conn.execute("UPDATE users SET role='admin' WHERE username=? COLLATE NOCASE", (admin_name,))
         conn.execute("UPDATE users SET email_verified=1 WHERE email_verified=0")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email IS NOT NULL")
         conn.execute("""CREATE TABLE IF NOT EXISTS email_tokens (
@@ -116,12 +128,24 @@ def init_db():
         conn.execute("CREATE INDEX IF NOT EXISTS friend_requests_recipient ON friend_requests(recipient_id,status,id)")
         conn.execute("""CREATE TABLE IF NOT EXISTS watch_requests (id INTEGER PRIMARY KEY AUTOINCREMENT,sender_id INTEGER NOT NULL,recipient_id INTEGER NOT NULL,room_code TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'pending',created_at TEXT NOT NULL,updated_at TEXT NOT NULL,FOREIGN KEY(sender_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(recipient_id) REFERENCES users(id) ON DELETE CASCADE,FOREIGN KEY(room_code) REFERENCES cinema_rooms(code) ON DELETE CASCADE)""")
         conn.execute("CREATE INDEX IF NOT EXISTS watch_requests_recipient ON watch_requests(recipient_id,status,id)")
+        conn.execute("CREATE TABLE IF NOT EXISTS music_tracks (id INTEGER PRIMARY KEY AUTOINCREMENT,user_id INTEGER NOT NULL,title TEXT NOT NULL,artist TEXT NOT NULL DEFAULT '',filename TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)")
+        conn.execute("CREATE INDEX IF NOT EXISTS music_tracks_user ON music_tracks(user_id, id DESC)")
+        conn.execute("CREATE TABLE IF NOT EXISTS communities (id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,slug TEXT UNIQUE NOT NULL,description TEXT NOT NULL DEFAULT '',owner_id INTEGER NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(owner_id) REFERENCES users(id))")
+        conn.execute("CREATE TABLE IF NOT EXISTS community_members (community_id INTEGER NOT NULL,user_id INTEGER NOT NULL,role TEXT NOT NULL DEFAULT 'member',joined_at TEXT NOT NULL,PRIMARY KEY(community_id,user_id),FOREIGN KEY(community_id) REFERENCES communities(id) ON DELETE CASCADE,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)")
+        conn.execute("CREATE TABLE IF NOT EXISTS moderation_reports (id INTEGER PRIMARY KEY AUTOINCREMENT,reporter_id INTEGER NOT NULL,target_type TEXT NOT NULL,target_id INTEGER NOT NULL,reason TEXT NOT NULL,status TEXT NOT NULL DEFAULT 'open',created_at TEXT NOT NULL,FOREIGN KEY(reporter_id) REFERENCES users(id))")
+        conn.execute("CREATE TABLE IF NOT EXISTS community_posts (id INTEGER PRIMARY KEY AUTOINCREMENT,community_id INTEGER NOT NULL,user_id INTEGER NOT NULL,body TEXT NOT NULL,created_at TEXT NOT NULL,FOREIGN KEY(community_id) REFERENCES communities(id) ON DELETE CASCADE,FOREIGN KEY(user_id) REFERENCES users(id) ON DELETE CASCADE)")
 
 
 def logged_in(fn):
     @wraps(fn)
     def inner(*args, **kwargs):
         if not session.get("user_id"):
+            return redirect(url_for("login"))
+        with db() as conn:
+            state = conn.execute("SELECT is_banned FROM users WHERE id=?", (session["user_id"],)).fetchone()
+        if not state or state["is_banned"]:
+            session.clear()
+            flash("Доступ к аккаунту ограничен.")
             return redirect(url_for("login"))
         return fn(*args, **kwargs)
     return inner
@@ -182,10 +206,10 @@ def login():
         password = request.form.get("password", "")
         with db() as conn:
             user = conn.execute(
-                "SELECT id, username, password_hash FROM users WHERE username=? COLLATE NOCASE",
+                "SELECT id, username, password_hash, is_banned FROM users WHERE username=? COLLATE NOCASE",
                 (name,),
             ).fetchone()
-        if user and check_password_hash(user["password_hash"], password):
+        if user and not user["is_banned"] and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
@@ -204,12 +228,282 @@ def logout():
 @app.get("/chat")
 @logged_in
 def chat():
+    with db() as conn:
+        profile_row=conn.execute("SELECT role,avatar FROM users WHERE id=?",(session["user_id"],)).fetchone()
+    role=profile_row["role"]
     return render_template(
         "chat.html",
         username=session["username"],
         user_id=session["user_id"],
+        role=role,
+        avatar=profile_row["avatar"],
     )
 
+
+
+@app.get("/profile")
+@logged_in
+def profile():
+    with db() as conn:
+        user = conn.execute("SELECT username,display_name,bio,avatar,city,website,role FROM users WHERE id=?", (session["user_id"],)).fetchone()
+    return render_template("profile.html", user=user, username=session["username"])
+
+
+@app.post("/profile")
+@logged_in
+def profile_update():
+    display_name=request.form.get("display_name", "").strip()[:40]
+    bio=request.form.get("bio", "").strip()[:500]
+    city=request.form.get("city", "").strip()[:80]
+    website=request.form.get("website", "").strip()[:160]
+    avatar=request.files.get("avatar")
+    avatar_path=None
+    if avatar and avatar.filename:
+        ext=Path(secure_filename(avatar.filename)).suffix.lower()
+        if ext not in (".png", ".jpg", ".jpeg", ".webp"):
+            flash("Аватар должен быть PNG, JPG или WEBP.")
+            return redirect(url_for("profile"))
+        data=avatar.read(3*1024*1024+1)
+        if len(data)>3*1024*1024:
+            flash("Размер аватара не должен превышать 3 МБ.")
+            return redirect(url_for("profile"))
+        filename=f"avatar_{session['user_id']}_{secrets.token_hex(8)}{ext}"
+        (UPLOAD_DIR/filename).write_bytes(data)
+        avatar_path=filename
+    with db() as conn:
+        if avatar_path:
+            old=conn.execute("SELECT avatar FROM users WHERE id=?",(session["user_id"],)).fetchone()[0]
+            conn.execute("UPDATE users SET display_name=?,bio=?,city=?,website=?,avatar=? WHERE id=?",(display_name,bio,city,website,avatar_path,session["user_id"]))
+            if old:
+                try: (UPLOAD_DIR/Path(old).name).unlink(missing_ok=True)
+                except OSError: pass
+        else:
+            conn.execute("UPDATE users SET display_name=?,bio=?,city=?,website=? WHERE id=?",(display_name,bio,city,website,session["user_id"]))
+    flash("Профиль обновлён.")
+    return redirect(url_for("profile"))
+
+
+@app.get("/uploads/<path:filename>")
+@logged_in
+def uploaded_file(filename):
+    from flask import send_from_directory
+    safe=secure_filename(Path(filename).name)
+    if safe != filename or not (UPLOAD_DIR/safe).is_file():
+        return "Not found",404
+    with db() as conn:
+        owner=conn.execute("SELECT user_id FROM music_tracks WHERE filename=?",(safe,)).fetchone()
+    if owner and owner["user_id"] != session["user_id"]:
+        return "Доступ запрещён",403
+    return send_from_directory(UPLOAD_DIR,safe,conditional=True)
+
+
+@app.get("/music")
+@logged_in
+def music_page():
+    return render_template("music.html", username=session["username"])
+
+
+@app.get("/api/music/search")
+@logged_in
+def music_search():
+    query=request.args.get("q", "").strip()[:100]
+    client_id=os.environ.get("JAMENDO_CLIENT_ID", "559fef55").strip()
+    if not client_id:
+        return jsonify(error="Каталог Jamendo ещё не подключён. Добавь JAMENDO_CLIENT_ID в переменные Render.",tracks=[],setup_required=True),503
+    params={"client_id":client_id,"format":"json","limit":30,"audioformat":"mp32","include":"licenses","type":"single albumtrack"}
+    if query: params["search"]=query
+    endpoint="https://api.jamendo.com/v3.0/tracks/?"+urllib.parse.urlencode(params)
+    try:
+        req=urllib.request.Request(endpoint,headers={"User-Agent":"NEXUS-Messenger/1.0"})
+        with urllib.request.urlopen(req,timeout=12) as response:
+            payload=json.loads(response.read(2_000_000).decode("utf-8"))
+        if payload.get("headers",{}).get("status")!="success":
+            raise ValueError(payload.get("headers",{}).get("error_message") or "Jamendo API error")
+        tracks=[]
+        for t in payload.get("results",[]):
+            license_url=t.get("license_ccurl") or ""
+            if not t.get("audio") or not license_url: continue
+            tracks.append({"id":t.get("id"),"title":t.get("name","Без названия"),"artist":t.get("artist_name") or "Неизвестный исполнитель","duration":int(float(t.get("duration") or 0)),"cover":t.get("album_image") or t.get("image"),"audio":t.get("audio"),"source":"Jamendo","license":license_url,"source_url":t.get("shareurl") or t.get("shorturl") or "https://www.jamendo.com"})
+        return jsonify(tracks=tracks,source="Jamendo")
+    except Exception as exc:
+        app.logger.warning("Jamendo catalog unavailable: %s",exc)
+        return jsonify(error="Каталог Jamendo временно недоступен. Проверь JAMENDO_CLIENT_ID и попробуй позже.",tracks=[]),502
+
+
+@app.get("/api/music/mine")
+@logged_in
+def music_mine():
+    with db() as conn:
+        rows=conn.execute("SELECT id,title,artist,filename,created_at FROM music_tracks WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
+    return jsonify([dict(r, audio=url_for("uploaded_file",filename=r["filename"])) for r in rows])
+
+
+@app.post("/api/music/upload")
+@logged_in
+def music_upload():
+    f=request.files.get("audio")
+    if not f or not f.filename: return jsonify(error="Выбери аудиофайл"),400
+    ext=Path(secure_filename(f.filename)).suffix.lower()
+    if ext not in (".mp3", ".ogg", ".wav", ".m4a", ".aac", ".flac", ".opus"):
+        return jsonify(error="Поддерживаются MP3, OGG, WAV, M4A, AAC, FLAC и OPUS"),400
+    raw=f.read(25*1024*1024+1)
+    if len(raw)>25*1024*1024: return jsonify(error="Максимальный размер файла 25 МБ"),413
+    filename=f"track_{session['user_id']}_{secrets.token_hex(10)}{ext}"
+    (UPLOAD_DIR/filename).write_bytes(raw)
+    title=Path(secure_filename(f.filename)).stem[:120] or "Моя музыка"
+    with db() as conn:
+        cur=conn.execute("INSERT INTO music_tracks(user_id,title,artist,filename,created_at) VALUES(?,?,?, ?,?)",(session["user_id"],title,session["username"],filename,utc_now()))
+    return jsonify(ok=True,id=cur.lastrowid,title=title,audio=url_for("uploaded_file",filename=filename))
+
+
+@app.delete("/api/music/<int:track_id>")
+@logged_in
+def music_delete(track_id):
+    with db() as conn:
+        row=conn.execute("SELECT filename FROM music_tracks WHERE id=? AND user_id=?",(track_id,session["user_id"])).fetchone()
+        if not row: return jsonify(error="Трек не найден"),404
+        conn.execute("DELETE FROM music_tracks WHERE id=?",(track_id,))
+    try: (UPLOAD_DIR/Path(row["filename"]).name).unlink(missing_ok=True)
+    except OSError: pass
+    return jsonify(ok=True)
+
+
+@app.get("/communities")
+@logged_in
+def communities_page():
+    return render_template("communities.html", username=session["username"])
+
+
+@app.get("/api/communities")
+@logged_in
+def communities_list():
+    with db() as conn:
+        rows=conn.execute("SELECT c.id,c.name,c.slug,c.description,c.owner_id,u.username owner,COUNT(m.user_id) members,EXISTS(SELECT 1 FROM community_members mine WHERE mine.community_id=c.id AND mine.user_id=?) joined FROM communities c JOIN users u ON u.id=c.owner_id LEFT JOIN community_members m ON m.community_id=c.id GROUP BY c.id ORDER BY c.id DESC LIMIT 100",(session["user_id"],)).fetchall()
+    return jsonify([dict(r) for r in rows])
+
+
+@app.post("/api/communities")
+@logged_in
+def community_create():
+    data=request.get_json(silent=True) or {}; name=str(data.get("name","")).strip()[:60]; desc=str(data.get("description","")).strip()[:500]
+    if len(name)<3: return jsonify(error="Название должно быть не короче 3 символов"),400
+    slug=secrets.token_urlsafe(7).replace("-","").replace("_","").lower()
+    with db() as conn:
+        cur=conn.execute("INSERT INTO communities(name,slug,description,owner_id,created_at) VALUES(?,?,?,?,?)",(name,slug,desc,session["user_id"],utc_now()))
+        conn.execute("INSERT INTO community_members(community_id,user_id,role,joined_at) VALUES(?,?,'owner',?)",(cur.lastrowid,session["user_id"],utc_now()))
+    return jsonify(ok=True,id=cur.lastrowid)
+
+
+@app.post("/api/communities/<int:community_id>/join")
+@logged_in
+def community_join(community_id):
+    with db() as conn:
+        exists=conn.execute("SELECT 1 FROM communities WHERE id=?",(community_id,)).fetchone()
+        if not exists: return jsonify(error="Сообщество не найдено"),404
+        conn.execute("INSERT OR IGNORE INTO community_members(community_id,user_id,role,joined_at) VALUES(?,?,'member',?)",(community_id,session["user_id"],utc_now()))
+    return jsonify(ok=True)
+
+
+@app.get("/communities/<int:community_id>")
+@logged_in
+def community_detail(community_id):
+    with db() as conn:
+        community=conn.execute("SELECT c.*,u.username owner FROM communities c JOIN users u ON u.id=c.owner_id WHERE c.id=?",(community_id,)).fetchone()
+        member=conn.execute("SELECT 1 FROM community_members WHERE community_id=? AND user_id=?",(community_id,session["user_id"])).fetchone()
+    if not community: return "Сообщество не найдено",404
+    return render_template("community_detail.html",community=community,member=bool(member),username=session["username"])
+
+
+@app.get("/api/communities/<int:community_id>/posts")
+@logged_in
+def community_posts(community_id):
+    with db() as conn:
+        member=conn.execute("SELECT 1 FROM community_members WHERE community_id=? AND user_id=?",(community_id,session["user_id"])).fetchone()
+        if not member: return jsonify(error="Сначала вступи в сообщество"),403
+        rows=conn.execute("SELECT p.id,p.body,p.created_at,u.username,u.display_name,u.avatar FROM community_posts p JOIN users u ON u.id=p.user_id WHERE p.community_id=? ORDER BY p.id DESC LIMIT 100",(community_id,)).fetchall()
+    return jsonify([dict(r,avatar=url_for("uploaded_file",filename=r["avatar"]) if r["avatar"] else None) for r in rows])
+
+
+@app.post("/api/communities/<int:community_id>/posts")
+@logged_in
+def community_post_create(community_id):
+    data=request.get_json(silent=True) or {}; body=str(data.get("body","")).strip()[:3000]
+    if not body: return jsonify(error="Напиши текст сообщения"),400
+    with db() as conn:
+        member=conn.execute("SELECT 1 FROM community_members WHERE community_id=? AND user_id=?",(community_id,session["user_id"])).fetchone()
+        if not member: return jsonify(error="Сначала вступи в сообщество"),403
+        conn.execute("INSERT INTO community_posts(community_id,user_id,body,created_at) VALUES(?,?,?,?)",(community_id,session["user_id"],body,utc_now()))
+    return jsonify(ok=True)
+
+
+def admin_required(fn):
+    @wraps(fn)
+    def inner(*args,**kwargs):
+        with db() as conn:
+            row=conn.execute("SELECT role FROM users WHERE id=?",(session.get("user_id"),)).fetchone() if session.get("user_id") else None
+        if not row or row["role"] not in ("admin", "moderator"): return "Доступ запрещён",403
+        return fn(*args,**kwargs)
+    return inner
+
+
+@app.get("/admin")
+@logged_in
+@admin_required
+def admin_page():
+    return render_template("admin.html", username=session["username"])
+
+
+@app.get("/api/admin/overview")
+@logged_in
+@admin_required
+def admin_overview():
+    with db() as conn:
+        actor=conn.execute("SELECT role FROM users WHERE id=?",(session["user_id"],)).fetchone()
+        users=conn.execute("SELECT id,username,email,role,is_banned,created_at FROM users ORDER BY id DESC LIMIT 200").fetchall() if actor and actor["role"]=="admin" else []
+        reports=conn.execute("SELECT r.*,u.username reporter FROM moderation_reports r JOIN users u ON u.id=r.reporter_id WHERE r.status='open' ORDER BY r.id DESC LIMIT 100").fetchall()
+        counts={"users":conn.execute("SELECT COUNT(*) FROM users").fetchone()[0],"communities":conn.execute("SELECT COUNT(*) FROM communities").fetchone()[0],"tracks":conn.execute("SELECT COUNT(*) FROM music_tracks").fetchone()[0]}
+    return jsonify(users=[dict(x) for x in users],reports=[dict(x) for x in reports],counts=counts)
+
+
+@app.post("/api/admin/user")
+@logged_in
+@admin_required
+def admin_user_action():
+    with db() as conn:
+        actor=conn.execute("SELECT role FROM users WHERE id=?",(session["user_id"],)).fetchone()
+    if not actor or actor["role"]!="admin": return jsonify(error="Только администратор может менять роли и блокировки"),403
+    data=request.get_json(silent=True) or {}
+    try: target=int(data.get("user_id"))
+    except (TypeError,ValueError): return jsonify(error="Некорректный пользователь"),400
+    action=data.get("action")
+    if target==session["user_id"]: return jsonify(error="Нельзя менять собственную учётную запись"),400
+    if action not in ("ban","unban","moderator","user"): return jsonify(error="Некорректное действие"),400
+    with db() as conn:
+        if action in ("ban","unban"): conn.execute("UPDATE users SET is_banned=? WHERE id=?",(1 if action=="ban" else 0,target))
+        else: conn.execute("UPDATE users SET role=? WHERE id=?",("moderator" if action=="moderator" else "user",target))
+    return jsonify(ok=True)
+
+
+@app.post("/api/moderation/report")
+@logged_in
+def moderation_report():
+    data=request.get_json(silent=True) or {}; typ=str(data.get("target_type","")); reason=str(data.get("reason","")).strip()[:500]
+    try: target=int(data.get("target_id"))
+    except (TypeError,ValueError): return jsonify(error="Некорректная цель"),400
+    if typ not in ("user","community","track") or not reason: return jsonify(error="Укажи причину"),400
+    with db() as conn: conn.execute("INSERT INTO moderation_reports(reporter_id,target_type,target_id,reason,created_at) VALUES(?,?,?,?,?)",(session["user_id"],typ,target,reason,utc_now()))
+    return jsonify(ok=True)
+
+
+@app.post("/api/admin/report/resolve")
+@logged_in
+@admin_required
+def admin_report_resolve():
+    data=request.get_json(silent=True) or {}
+    try: rid=int(data.get("report_id"))
+    except (TypeError,ValueError): return jsonify(error="Некорректная жалоба"),400
+    with db() as conn: conn.execute("UPDATE moderation_reports SET status='resolved' WHERE id=? AND status='open'",(rid,))
+    return jsonify(ok=True)
 
 
 @app.get("/cinema")
@@ -291,10 +585,10 @@ def api_users():
     me=session["user_id"]; query=request.args.get("q", "").strip()[:40]
     with db() as conn:
         if query:
-            rows=conn.execute("""SELECT u.id,u.username,CASE WHEN f.user_low IS NOT NULL THEN 'friend' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=u.id AND r.recipient_id=?) THEN 'incoming' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=? AND r.recipient_id=u.id) THEN 'outgoing' ELSE 'none' END relation FROM users u LEFT JOIN friendships f ON f.user_low=MIN(u.id,?) AND f.user_high=MAX(u.id,?) WHERE u.id<>? AND u.username LIKE ? COLLATE NOCASE ORDER BY u.username COLLATE NOCASE LIMIT 60""",(me,me,me,me,me,f"%{query}%")).fetchall()
+            rows=conn.execute("""SELECT u.id,u.username,u.display_name,u.avatar,CASE WHEN f.user_low IS NOT NULL THEN 'friend' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=u.id AND r.recipient_id=?) THEN 'incoming' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=? AND r.recipient_id=u.id) THEN 'outgoing' ELSE 'none' END relation FROM users u LEFT JOIN friendships f ON f.user_low=MIN(u.id,?) AND f.user_high=MAX(u.id,?) WHERE u.id<>? AND u.username LIKE ? COLLATE NOCASE ORDER BY u.username COLLATE NOCASE LIMIT 60""",(me,me,me,me,me,f"%{query}%")).fetchall()
         else:
-            rows=conn.execute("SELECT u.id,u.username,'friend' relation FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=? THEN f.user_high ELSE f.user_low END WHERE f.user_low=? OR f.user_high=? ORDER BY u.username COLLATE NOCASE",(me,me,me)).fetchall()
-    return jsonify([{"id":r["id"],"username":r["username"],"relation":r["relation"],"online":bool(online.get(r["id"]))} for r in rows])
+            rows=conn.execute("SELECT u.id,u.username,u.display_name,u.avatar,'friend' relation FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=? THEN f.user_high ELSE f.user_low END WHERE f.user_low=? OR f.user_high=? ORDER BY u.username COLLATE NOCASE",(me,me,me)).fetchall()
+    return jsonify([{"id":r["id"],"username":r["username"],"display_name":r["display_name"] or r["username"],"avatar":url_for("uploaded_file",filename=r["avatar"]) if r["avatar"] else None,"relation":r["relation"],"online":bool(online.get(r["id"]))} for r in rows])
 
 
 @app.get("/api/friends/requests")

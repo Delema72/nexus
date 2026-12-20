@@ -58,3 +58,18 @@ FRIENDS AND WATCH INVITATIONS
 - The invited friend can accept or decline the request in the messenger. Accepting opens the same room.
 - Either friend can initiate a watch request; the feature is symmetric.
 - Friendships and requests are stored in SQLite and survive app restarts when a persistent disk is configured.
+
+
+NEXUS v7 — PROFILE, MUSIC, COMMUNITIES, MODERATION
+- Profile settings: display name, bio, city, website and profile photo.
+- Music: Jamendo catalogue search/streaming plus private personal audio uploads. Uploaded tracks are only accessible to their owner. Supported uploads: MP3, OGG, WAV, M4A, AAC, FLAC, OPUS; 25 MB per file.
+- Jamendo setup: create an application at https://devportal.jamendo.com, copy its client_id, then add JAMENDO_CLIENT_ID in Render environment variables if you want to override the built-in project Client ID. The current project Client ID is preconfigured. No client secret is needed for read-only track search. Jamendo documentation lists a public test client_id only for testing; do not rely on that for a deployed app. The catalogue is disabled until this is configured.
+- Jamendo API terms currently provide free API access for non-commercial apps, with a stated monthly request limit. Every track has its own Creative Commons license; show the source and follow its attribution/NC/ND/SA conditions. Before monetizing NEXUS or using music in a commercial product, obtain written permission or the appropriate license from Jamendo/rightsholders. Do not cache or rehost catalogue audio.
+- Communities: create public communities, join them, and publish/read member-only discussion posts.
+- Moderation: set ADMIN_USERNAMES to comma-separated existing NEXUS usernames in Render. These accounts are promoted to admins during app startup. Admins can assign moderators and block/unblock users; moderators can review and close reports.
+- Upload storage: set UPLOAD_DIR to a directory on a persistent Render disk (for example /var/data/uploads). Without a persistent disk, avatars and uploaded audio can disappear after a deploy/restart. Keep the disk mounted and the directory writable by the app.
+- Phone-number registration is not enabled yet; the profile schema is prepared for later extension, but login remains username/password + email field at registration.
+
+V7 VALIDATION
+- Added profile, private upload, Jamendo search, community membership/discussions and admin/moderator routes.
+- Python and JavaScript syntax checks are required before deploy. Flask runtime tests and two-account device tests must still be run on Render.
