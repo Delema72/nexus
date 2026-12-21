@@ -29,10 +29,10 @@
     {% endwith %}
 
     <form method="post">
-        <label>Логин</label>
+        <label>{{ "Логин" if mode == "register" else "Логин или почта" }}</label>
         <input name="username"
                minlength="3"
-               maxlength="24"
+               maxlength="{{ 24 if mode == 'register' else 254 }}"
                autocomplete="username"
                required
                placeholder="your_name">
@@ -46,11 +46,12 @@
         <label>Пароль</label>
         <input name="password"
                type="password"
-               minlength="6"
+               minlength="6" maxlength="128"
                autocomplete="{{ 'new-password' if mode == 'register' else 'current-password' }}"
                required
                placeholder="Минимум 6 символов">
 
+        {% if mode == "register" %}<label>Повтори пароль</label><input name="confirm_password" type="password" minlength="6" maxlength="128" autocomplete="new-password" required>{% endif %}
         <button class="primary" type="submit">
             {{ 'Зарегистрироваться' if mode == 'register' else 'Войти' }}
         </button>

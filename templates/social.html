@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#25282e"><title>NEXUS</title>
+<link rel="stylesheet" href="/static/social.css">
+<script defer src="/static/socket.io.min.js"></script>
+<script defer src="/static/social.js"></script><script defer src="/static/calls.js"></script>
+</head>
+<body>
+<script>window.NX_ME={{ me|tojson }};window.NX_ROLE={{role|tojson}};</script>
+<header class="nx-header">
+ <a href="/feed" class="nx-brand" data-nav>NEXUS<span>.</span></a>
+ <div class="nx-right"><a href="/notifications" data-nav class="icon-btn bell" aria-label="Уведомления"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="badge" id="notice-count" hidden></span></a><a href="/profile" data-nav id="top-profile" aria-label="Мой профиль" class="avatar"></a></div>
+</header>
+<main id="nx-content" class="nx-content" aria-live="polite"><div class="panel">Загрузка…</div></main>
+<nav class="nx-nav" aria-label="Основная навигация">
+<a href="/feed" data-nav data-section="feed"><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10h-6v-6H9v6H3z"/></svg><span>Лента</span></a>
+<a href="/chat" data-nav data-section="chat"><svg viewBox="0 0 24 24"><path d="M20 17a3 3 0 0 0 2-3V6a3 3 0 0 0-3-3H5a3 3 0 0 0-3 3v8a3 3 0 0 0 3 3h2v4l5-4z"/></svg><span>Сообщения</span><i id="chat-count" class="badge" hidden></i></a>
+<a href="/friends" data-nav data-section="friends"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3"/><path d="M2 21v-2a7 7 0 0 1 14 0v2M17 5a3 3 0 1 1 0 6M22 21v-2a6 6 0 0 0-4-6"/></svg><span>Друзья</span><i id="friend-count" class="badge" hidden></i></a>
+<a href="/other" data-nav data-section="other"><svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/></svg><span>Другое</span></a>
+</nav>
+<div id="call-box" class="call-box" hidden>
+ <div class="call-heading"><div id="call-person" class="avatar large"></div><div><strong id="call-name"></strong><small id="call-state">Звонок</small></div><button id="call-min" class="icon-btn" aria-label="Свернуть">−</button></div>
+ <div id="call-videos" class="call-videos"><video id="call-remote" autoplay playsinline></video><video id="call-local" autoplay muted playsinline></video></div>
+ <div id="call-controls" class="call-controls">
+ <button id="call-accept" class="primary" hidden>Принять</button><button id="call-mute" hidden>Микрофон</button><button id="call-camera" hidden>Камера</button><button id="call-flip" hidden>Сменить камеру</button><button id="call-watch" hidden>Смотреть вместе</button><button id="call-full" hidden>Во весь экран</button><button id="call-end" class="danger">Завершить</button>
+ </div>
+ <div id="watch-panel" hidden>
+ <div class="row"><strong>Совместный просмотр</strong><button id="watch-hide">Свернуть</button><button id="watch-close">Закрыть</button></div>
+ <form id="watch-source" class="row"><input id="watch-url" type="url" required placeholder="YouTube, VK или MP4/WebM"><button class="primary">Открыть</button></form>
+ <div id="watch-player"></div><div id="watch-status" class="muted">Выберите видео. VK может не поддерживать синхронизацию.</div>
+ <div class="row wrap"><button id="watch-play">▶ Играть</button><button id="watch-pause">Ⅱ Пауза</button><button id="watch-back">−10 с</button><button id="watch-forward">+10 с</button><button id="watch-mic">Микрофон</button><button id="watch-full">На весь экран</button></div>
+ </div>
+</div>
+<dialog id="nx-dialog"><div id="dialog-content"></div><button class="dialog-close" data-act="close-dialog" aria-label="Закрыть">×</button></dialog>
+<div id="toast" role="status" hidden></div>
+<div class="mini-player" id="mini-player" hidden><div><strong id="track-now">Музыка</strong><small id="track-artist"></small></div><button id="track-prev" aria-label="Предыдущий">‹</button><audio id="audio-player" controls preload="none"></audio><button id="track-next" aria-label="Следующий">›</button><button id="track-stop" aria-label="Закрыть">×</button></div>
+</body></html>
