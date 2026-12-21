@@ -6,6 +6,8 @@ import re
 import urllib.parse
 import urllib.request
 import mimetypes
+import privacy
+import music
 from datetime import datetime, timezone
 from functools import wraps
 from pathlib import Path
@@ -145,8 +147,8 @@ def logged_in(fn):
         if not session.get("user_id"):
             return redirect(url_for("login"))
         with db() as conn:
-            state = conn.execute("SELECT is_banned FROM users WHERE id=?", (session["user_id"],)).fetchone()
-        if not state or state["is_banned"]:
+            state = privacy.authorized(conn,session["user_id"],session.get("auth_epoch",0))
+        if not state:
             session.clear()
             flash("Доступ к аккаунту ограничен.")
             return redirect(url_for("login"))
@@ -211,13 +213,14 @@ def login():
         password = request.form.get("password", "")
         with db() as conn:
             user = conn.execute(
-                "SELECT id, username, password_hash, is_banned FROM users WHERE username=? COLLATE NOCASE OR email=? COLLATE NOCASE",
+                "SELECT id, username, password_hash, is_banned, auth_epoch FROM users WHERE username=? COLLATE NOCASE OR email=? COLLATE NOCASE",
                 (name,name),
             ).fetchone()
         if user and not user["is_banned"] and check_password_hash(user["password_hash"], password):
             session.clear()
             session["user_id"] = user["id"]
             session["username"] = user["username"]
+            session["auth_epoch"] = user["auth_epoch"]
             return redirect(url_for("feed"))
         flash("Неверный логин или пароль.")
     return render_template("auth.html", mode="login")
@@ -309,10 +312,11 @@ def uploaded_file(filename):
     safe=secure_filename(Path(filename).name)
     if safe != filename or not (UPLOAD_DIR/safe).is_file():
         return "Not found",404
-    with db() as conn:
-        owner=conn.execute("SELECT user_id FROM music_tracks WHERE filename=?",(safe,)).fetchone()
-    if owner and owner["user_id"] != session["user_id"]:
-        return "Доступ запрещён",403
+    # Published music is available to every signed-in NEXUS user.
+    if safe.startswith("track_"):
+        with db() as conn:
+            owner=conn.execute("SELECT u.is_banned FROM music_tracks t JOIN users u ON u.id=t.user_id WHERE t.filename=?",(safe,)).fetchone()
+        if not owner or owner[0]:return "Not found",404
     return send_from_directory(UPLOAD_DIR,safe,conditional=True)
 
 
@@ -353,38 +357,62 @@ def music_search():
 @logged_in
 def music_mine():
     with db() as conn:
-        rows=conn.execute("SELECT id,title,artist,filename,created_at FROM music_tracks WHERE user_id=? ORDER BY id DESC",(session["user_id"],)).fetchall()
-    return jsonify([dict(r, audio=url_for("uploaded_file",filename=r["filename"])) for r in rows])
+        rows=conn.execute("SELECT t.* FROM music_tracks t JOIN users u ON u.id=t.user_id WHERE u.is_banned=0 AND (t.user_id=? OR EXISTS(SELECT 1 FROM music_favorites f WHERE f.track_id=t.id AND f.user_id=?)) ORDER BY t.id DESC",(session["user_id"],session["user_id"])).fetchall()
+        return jsonify([music.record(r,session["user_id"]) for r in rows])
 
 
 @app.post("/api/music/upload")
+@app.post("/api/music/import-vk")
 @logged_in
 def music_upload():
+    vk=request.path.endswith("import-vk")
+    if request.form.get("rights")!="1":
+        return jsonify(error="Подтверди право на публикацию для всех пользователей"),400
+    info=dict(source_url=None,vk_kind=None,vk_owner=None,vk_item=None,vk_key=None)
+    if vk:
+        try: info=music.vk_link(request.form.get("source_url",""))
+        except ValueError as exc:return jsonify(error=str(exc)),400
     f=request.files.get("audio")
-    if not f or not f.filename: return jsonify(error="Выбери аудиофайл"),400
-    ext=Path(f.filename).suffix.lower()
-    if ext not in (".mp3", ".ogg", ".wav", ".m4a", ".aac", ".flac", ".opus"):
-        return jsonify(error="Поддерживаются MP3, OGG, WAV, M4A, AAC, FLAC и OPUS"),400
-    raw=f.read(25*1024*1024+1)
-    if len(raw)>25*1024*1024: return jsonify(error="Максимальный размер файла 25 МБ"),413
-    filename=f"track_{session['user_id']}_{secrets.token_hex(10)}{ext}"
-    (UPLOAD_DIR/filename).write_bytes(raw)
-    title=Path(f.filename.replace("\\","/")).stem[:120] or "Моя музыка"
-    with db() as conn:
-        cur=conn.execute("INSERT INTO music_tracks(user_id,title,artist,filename,created_at) VALUES(?,?,?, ?,?)",(session["user_id"],title,session["username"],filename,utc_now()))
-    return jsonify(ok=True,id=cur.lastrowid,title=title,audio=url_for("uploaded_file",filename=filename))
+    title=(request.form.get("title") or "").strip()[:120]
+    artist=(request.form.get("artist") or "").strip()[:120]
+    raw=None;filename=""
+    if f and f.filename:
+        ext=Path(f.filename).suffix.lower()
+        if ext not in (".mp3",".ogg",".wav",".m4a",".aac",".flac",".opus"):
+            return jsonify(error="Поддерживаются MP3, OGG, WAV, M4A, AAC, FLAC и OPUS"),400
+        raw=f.read(25*1024*1024+1)
+        if len(raw)>25*1024*1024: return jsonify(error="Максимальный размер файла 25 МБ"),413
+        if not music.audio_valid(ext,raw):return jsonify(error="Файл не похож на выбранный аудиоформат"),400
+        filename=f"track_{session['user_id']}_{secrets.token_hex(16)}{ext}"
+        if not title:title=Path(f.filename.replace(chr(92),"/")).stem[:120] or "Моя музыка"
+    elif not vk:
+        return jsonify(error="Выбери аудиофайл"),400
+    if not title:return jsonify(error="Укажи название трека или плейлиста"),400
+    if vk and raw and info["vk_kind"]=="playlist":
+        return jsonify(error="Для аудиофайла укажи ссылку на отдельный трек, а не плейлист"),400
+    uid=session["user_id"]
+    try:
+        if raw is not None:(UPLOAD_DIR/filename).write_bytes(raw)
+        with db() as conn:
+            cur=conn.execute("INSERT INTO music_tracks(user_id,title,artist,filename,created_at,source,source_url,vk_kind,vk_owner,vk_item,vk_key) VALUES(?,?,?,?,?,?,?,?,?,?,?)",(uid,title,artist or (session["username"] if not vk else ""),filename,utc_now(),"vk" if vk else "upload",info["source_url"],info["vk_kind"],info["vk_owner"],info["vk_item"],info["vk_key"]))
+            row=conn.execute("SELECT * FROM music_tracks WHERE id=?",(cur.lastrowid,)).fetchone()
+    except Exception:
+        if filename:(UPLOAD_DIR/filename).unlink(missing_ok=True)
+        raise
+    return jsonify(ok=True,**music.record(row,uid))
 
 
 @app.delete("/api/music/<int:track_id>")
 @logged_in
 def music_delete(track_id):
+    uid=session["user_id"]
     with db() as conn:
-        row=conn.execute("SELECT filename FROM music_tracks WHERE id=? AND user_id=?",(track_id,session["user_id"])).fetchone()
-        if not row: return jsonify(error="Трек не найден"),404
-        conn.execute("DELETE FROM playlist_items WHERE kind='upload' AND track_id=? AND playlist_id IN (SELECT id FROM playlists WHERE user_id=?)",(track_id,session["user_id"]))
+        row=conn.execute("SELECT filename FROM music_tracks WHERE id=? AND user_id=?",(track_id,uid)).fetchone()
+        if not row: return jsonify(error="Удалять публикацию может только её автор"),403
         conn.execute("DELETE FROM music_tracks WHERE id=?",(track_id,))
-    try: (UPLOAD_DIR/Path(row["filename"]).name).unlink(missing_ok=True)
-    except OSError: pass
+    if row["filename"]:
+        try: (UPLOAD_DIR/Path(row["filename"]).name).unlink(missing_ok=True)
+        except OSError: pass
     return jsonify(ok=True)
 
 
@@ -608,7 +636,8 @@ def api_users():
             rows=conn.execute("""SELECT u.id,u.username,u.display_name,u.avatar,CASE WHEN f.user_low IS NOT NULL THEN 'friend' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=u.id AND r.recipient_id=?) THEN 'incoming' WHEN EXISTS(SELECT 1 FROM friend_requests r WHERE r.status='pending' AND r.sender_id=? AND r.recipient_id=u.id) THEN 'outgoing' ELSE 'none' END relation FROM users u LEFT JOIN friendships f ON f.user_low=MIN(u.id,?) AND f.user_high=MAX(u.id,?) WHERE u.id<>? AND u.username LIKE ? COLLATE NOCASE ORDER BY u.username COLLATE NOCASE LIMIT 60""",(me,me,me,me,me,f"%{query}%")).fetchall()
         else:
             rows=conn.execute("SELECT u.id,u.username,u.display_name,u.avatar,'friend' relation FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=? THEN f.user_high ELSE f.user_low END WHERE f.user_low=? OR f.user_high=? ORDER BY u.username COLLATE NOCASE",(me,me,me)).fetchall()
-    return jsonify([{"id":r["id"],"username":r["username"],"display_name":r["display_name"] or r["username"],"avatar":url_for("uploaded_file",filename=r["avatar"]) if r["avatar"] else None,"relation":r["relation"],"online":bool(online.get(r["id"]))} for r in rows])
+    with db() as conn:
+        return jsonify([{"id":r["id"],"username":r["username"],"display_name":r["display_name"] or r["username"],"avatar":url_for("uploaded_file",filename=r["avatar"]) if r["avatar"] else None,"relation":r["relation"],"online":bool(online.get(r["id"])) if privacy.allows(conn,r["id"],me,"online") else None} for r in rows if not privacy.blocked(conn,me,r["id"]) and (not query or privacy.allows(conn,r["id"],me,"search"))])
 
 
 @app.get("/api/friends/requests")
@@ -629,6 +658,7 @@ def friend_request_create():
     if target==me or not user_exists(target): return jsonify(error="Пользователь не найден"),404
     now=utc_now()
     with db() as conn:
+        if not privacy.allows(conn,target,me,"requests"):return jsonify(error="Пользователь ограничил заявки в друзья"),403
         if are_friends(conn,me,target): return jsonify(error="Вы уже друзья"),409
         reverse=conn.execute("SELECT id FROM friend_requests WHERE sender_id=? AND recipient_id=? AND status='pending'",(target,me)).fetchone()
         if reverse: return jsonify(error="Пользователь уже отправил вам заявку. Примите её во входящих."),409
@@ -651,7 +681,9 @@ def friend_request_respond():
     with db() as conn:
         row=conn.execute("SELECT sender_id FROM friend_requests WHERE id=? AND recipient_id=? AND status='pending'",(rid,me)).fetchone()
         if not row: return jsonify(error="Заявка не найдена"),404
-        sender=row["sender_id"]; conn.execute("UPDATE friend_requests SET status=?,updated_at=? WHERE id=?",("accepted" if action=="accept" else "declined",now,rid))
+        sender=row["sender_id"]
+        if action=="accept" and privacy.blocked(conn,sender,me):return jsonify(error="Заявка недоступна"),403
+        conn.execute("UPDATE friend_requests SET status=?,updated_at=? WHERE id=?",("accepted" if action=="accept" else "declined",now,rid))
         if action=="accept":
             low,high=sorted((me,sender)); conn.execute("INSERT OR IGNORE INTO friendships(user_low,user_high,created_at) VALUES(?,?,?)",(low,high,now))
     socketio.emit("friend_list_changed",{},room=f"user:{sender}"); socketio.emit("friend_list_changed",{},room=f"user:{me}")
@@ -676,7 +708,7 @@ def watch_request_create():
     code=str(data.get("room_code","")).upper()[:16]
     if target==me or not user_exists(target): return jsonify(error="Пользователь не найден"),404
     with db() as conn:
-        if not are_friends(conn,me,target): return jsonify(error="Приглашать можно только друзей"),403
+        if not are_friends(conn,me,target) or not privacy.allows(conn,target,me,"calls"): return jsonify(error="Пользователь ограничил приглашения"),403
         room=conn.execute("SELECT owner_id FROM cinema_rooms WHERE code=?",(code,)).fetchone()
         if not room or room["owner_id"]!=me: return jsonify(error="Создайте свой кинозал перед отправкой предложения"),400
         now=utc_now(); conn.execute("UPDATE watch_requests SET status='cancelled',updated_at=? WHERE sender_id=? AND recipient_id=? AND status='pending'",(now,me,target))
@@ -698,7 +730,7 @@ def watch_request_respond():
         row=conn.execute("SELECT sender_id,room_code FROM watch_requests WHERE id=? AND recipient_id=? AND status='pending'",(rid,me)).fetchone()
         if not row: return jsonify(error="Предложение не найдено"),404
         valid=conn.execute("SELECT 1 FROM cinema_rooms WHERE code=?",(row["room_code"],)).fetchone()
-        status="accepted" if action=="accept" and valid else "declined"
+        status="accepted" if action=="accept" and valid and not privacy.blocked(conn,me,row["sender_id"]) else "declined"
         conn.execute("UPDATE watch_requests SET status=?,updated_at=? WHERE id=?",(status,utc_now(),rid))
         sender=row["sender_id"]; code=row["room_code"]
     socketio.emit("watch_request_updated", {"status":status,"user_id":me}, room=f"user:{sender}")
@@ -712,8 +744,8 @@ def api_messages(other):
     if other == me or not user_exists(other):
         return jsonify({"error": "Пользователь не найден"}), 404
     with db() as conn:
-        if not are_friends(conn, me, other):
-            return jsonify({"error": "Сначала добавьте пользователя в друзья"}), 403
+        if not (privacy.allows(conn,other,me,"messages") or conn.execute("SELECT 1 FROM messages WHERE (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?) LIMIT 1",(me,other,other,me)).fetchone()):
+            return jsonify({"error": "Переписка недоступна"}), 403
         rows = conn.execute("""
             SELECT id, sender_id, recipient_id, body, created_at
             FROM (
@@ -738,18 +770,22 @@ def api_messages(other):
     return jsonify(result)
 
 
+def publish_presence(uid,state):
+    with db() as conn:
+        for viewer in list(online):
+            if privacy.allows(conn,uid,viewer,"online"):
+                socketio.emit("presence",{"user_id":uid,"online":state},room=f"user:{viewer}")
 @socketio.on("connect")
 def connected(auth=None):
     user_id = session.get("user_id")
     if not user_id:
         return False
     with db() as conn:
-        u=conn.execute("SELECT is_banned FROM users WHERE id=?",(user_id,)).fetchone()
-        if not u or u[0]: return False
+        if not privacy.authorized(conn,user_id,session.get("auth_epoch",0)):return False
         conn.execute("UPDATE messages SET delivered_at=COALESCE(delivered_at,?) WHERE recipient_id=?",(utc_now(),user_id))
     online.setdefault(user_id, set()).add(request.sid)
     join_room(f"user:{user_id}")
-    emit("presence", {"user_id": user_id, "online": True}, broadcast=True)
+    publish_presence(user_id,True)
 
 
 @socketio.on("disconnect")
@@ -772,7 +808,7 @@ def disconnected(reason=None):
     sockets.discard(request.sid)
     if not sockets:
         online.pop(user_id, None)
-        emit("presence", {"user_id": user_id, "online": False}, broadcast=True)
+        publish_presence(user_id,False)
 
 
 @socketio.on("send_message")
@@ -790,14 +826,15 @@ def send_message(data):
 
     now = utc_now()
     with db() as conn:
-        if not are_friends(conn, me, target):
-            emit("message_error", {"message": "Переписка доступна только между друзьями"})
+        if not privacy.authorized(conn,me,session.get("auth_epoch",0)) or not privacy.allows(conn,target,me,"messages"):
+            emit("message_error", {"message": "Пользователь ограничил личные сообщения"})
             return
         cur = conn.execute(
             "INSERT INTO messages(sender_id,recipient_id,body,created_at) VALUES(?,?,?,?)",
             (me, target, body, now),
         )
         message_id = cur.lastrowid
+        privacy.notify(conn,target,me,session["username"]+": "+body[:100],f"/chat?open=u{me}","messages",now)
     payload = {
         "id": message_id,
         "sender_id": me,
@@ -949,6 +986,8 @@ def cinema_signal(data):
     except (TypeError, ValueError): return
     members = room_members.get(code, {})
     if me not in members or target not in members: return
+    with db() as conn:
+        if privacy.blocked(conn,me,target):return
     payload = data.get("payload")
     if not isinstance(payload, dict): return
     signal = {"from_id":me,"from_name":session.get("username"),"payload":payload}
@@ -957,7 +996,7 @@ def cinema_signal(data):
         emit("cinema_signal", signal, to=target_sid)
 
 
-def valid_target(data):
+def valid_target(data,offer=False):
     if not isinstance(data, dict):
         return None
     try:
@@ -967,12 +1006,12 @@ def valid_target(data):
     me = session.get("user_id")
     if not me or target==me: return None
     with db() as conn:
-        return target if are_friends(conn,me,target) else None
+        return target if privacy.authorized(conn,me,session.get("auth_epoch",0)) and (privacy.allows(conn,target,me,"calls") or (not offer and privacy.allows(conn,me,target,"calls"))) else None
 
 
 @socketio.on("call_offer")
 def call_offer(data):
-    target = valid_target(data)
+    target = valid_target(data,offer=True)
     if target:
         emit(
             "incoming_call",
@@ -1028,14 +1067,17 @@ install(app,db,socketio,logged_in,utc_now,online,UPLOAD_DIR,are_friends)
 # Persist notification events for existing API paths as well as the new UI.
 with db() as conn:
     conn.executescript("""
-    CREATE TRIGGER IF NOT EXISTS notify_friend_request AFTER INSERT ON friend_requests WHEN NEW.status='pending' BEGIN
-      INSERT INTO notifications(user_id,body,href,created_at) VALUES(NEW.recipient_id,(SELECT username FROM users WHERE id=NEW.sender_id)||' отправил заявку в друзья','/friends?tab=requests',NEW.created_at);
+    DROP TRIGGER IF EXISTS notify_friend_request;
+    DROP TRIGGER IF EXISTS notify_friend_accept;
+    DROP TRIGGER IF EXISTS notify_watch_request;
+    CREATE TRIGGER notify_friend_request AFTER INSERT ON friend_requests WHEN NEW.status='pending' AND (SELECT notify_friends FROM users WHERE id=NEW.recipient_id)=1 BEGIN
+      INSERT INTO notifications(user_id,body,href,created_at,kind) VALUES(NEW.recipient_id,(SELECT username FROM users WHERE id=NEW.sender_id)||' отправил заявку в друзья','/friends?tab=requests',NEW.created_at,'friends');
     END;
-    CREATE TRIGGER IF NOT EXISTS notify_friend_accept AFTER UPDATE OF status ON friend_requests WHEN NEW.status='accepted' AND OLD.status<>'accepted' BEGIN
-      INSERT INTO notifications(user_id,body,href,created_at) VALUES(NEW.sender_id,(SELECT username FROM users WHERE id=NEW.recipient_id)||' принял заявку','/profile/'||NEW.recipient_id,NEW.updated_at);
+    CREATE TRIGGER notify_friend_accept AFTER UPDATE OF status ON friend_requests WHEN NEW.status='accepted' AND OLD.status<>'accepted' AND (SELECT notify_friends FROM users WHERE id=NEW.sender_id)=1 BEGIN
+      INSERT INTO notifications(user_id,body,href,created_at,kind) VALUES(NEW.sender_id,(SELECT username FROM users WHERE id=NEW.recipient_id)||' принял заявку','/profile/'||NEW.recipient_id,NEW.updated_at,'friends');
     END;
-    CREATE TRIGGER IF NOT EXISTS notify_watch_request AFTER INSERT ON watch_requests WHEN NEW.status='pending' BEGIN
-      INSERT INTO notifications(user_id,body,href,created_at) VALUES(NEW.recipient_id,(SELECT username FROM users WHERE id=NEW.sender_id)||' приглашает в кинозал','/notifications',NEW.created_at);
+    CREATE TRIGGER notify_watch_request AFTER INSERT ON watch_requests WHEN NEW.status='pending' AND (SELECT notify_calls FROM users WHERE id=NEW.recipient_id)=1 BEGIN
+      INSERT INTO notifications(user_id,body,href,created_at,kind) VALUES(NEW.recipient_id,(SELECT username FROM users WHERE id=NEW.sender_id)||' приглашает в кинозал','/notifications',NEW.created_at,'calls');
     END;
     """)
 from collections import defaultdict, deque
@@ -1052,7 +1094,7 @@ def request_protection():
     if request.headers.get("Sec-Fetch-Site")=="cross-site" or (origin and urlsplit(origin).netloc!=request.host):
         return jsonify(error="Запрос с чужого сайта"),403
     # Limits for repeated authentication and write operations; one process deployment.
-    auth=request.path in ("/login","/register")
+    auth=request.path in ("/login","/register","/api/v2/settings/account","/api/v2/settings/password","/api/v2/settings/sessions")
     key=(request.remote_addr if auth else session.get("user_id",request.remote_addr), "auth" if auth else "write")
     t=monotonic(); window=60; limit=12 if auth else 100
     with rate_lock:

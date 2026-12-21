@@ -3,6 +3,7 @@ import secrets
 import time
 import math
 import re
+import privacy
 from threading import RLock
 from urllib.parse import urlparse, parse_qs, urlencode
 from flask import session, request
@@ -28,6 +29,8 @@ def install_calls(app, db, sio, online, are_friends, now):
         call=calls.get(d.get("id",""))
         uid=session.get("user_id")
         if not call or uid not in call["users"]: return None
+        with db() as c:
+            if not privacy.authorized(c,uid,session.get("auth_epoch",0)) or privacy.blocked(c,*call["users"]):return None
         if call["sids"].get(uid)!=request.sid and not (ring and uid==call["users"][1] and call["state"]=="ringing"): return None
         return call
     def other(call):
@@ -43,7 +46,7 @@ def install_calls(app, db, sio, online, are_friends, now):
         with db() as c:
             u=c.execute("SELECT id,username,display_name,avatar,is_banned FROM users WHERE id=?",(uid,)).fetchone()
             friend=c.execute("SELECT id,username,display_name,avatar,is_banned FROM users WHERE id=?",(target,)).fetchone()
-            if not u or u["is_banned"] or not friend or friend["is_banned"] or not are_friends(c,uid,target): return {"error":"Звонить можно только друзьям"}
+            if not u or not friend or uid==target or not privacy.authorized(c,uid,session.get("auth_epoch",0)) or not privacy.allows(c,target,uid,"calls"): return {"error":"Пользователь ограничил входящие звонки"}
         with lock:
             for c in list(calls.values()):
                 if c["state"]=="ringing" and time.monotonic()-c["created"]>50: finish(c,"Нет ответа")
@@ -54,7 +57,7 @@ def install_calls(app, db, sio, online, are_friends, now):
             calls[cid]=call
             with db() as c:
                 c.execute("INSERT INTO call_history(id,caller_id,recipient_id,video,created_at,status) VALUES(?,?,?,?,?,'ringing')",(cid,uid,target,int(call["video"]),now()))
-                c.execute("INSERT INTO notifications(user_id,body,href,created_at) VALUES(?,?,?,?)",(target,(u["display_name"] or u["username"])+" звонит тебе",f"/chat?open=u{uid}",now()))
+                privacy.notify(c,target,uid,(u["display_name"] or u["username"])+" звонит тебе",f"/chat?open=u{uid}","calls",now())
             by_user[uid]=by_user[target]=cid
             sio.emit("nx_incoming",{"id":cid,"from":uid,"name":u["display_name"] or u["username"],"avatar":"/uploads/"+u["avatar"] if u["avatar"] else None,"video":call["video"]},room=f"user:{target}")
             return {"id":cid}
@@ -111,7 +114,7 @@ def install_calls(app, db, sio, online, are_friends, now):
             if not call or len(call["connected"])!=2 or call["watch"] or call["watch_request"]: return
             call["watch_request"]=session["user_id"]
             with db() as c:
-                c.execute("INSERT INTO notifications(user_id,body,href,created_at) VALUES(?,?,?,?)",(other(call),session.get("username","Друг")+" приглашает смотреть вместе",f"/chat?open=u{session['user_id']}",now()))
+                privacy.notify(c,other(call),session["user_id"],session.get("username","Друг")+" приглашает смотреть вместе",f"/chat?open=u{session['user_id']}","calls",now())
             peer(call,"nx_watch_request",{})
     @sio.on("nx_watch_response")
     def watch_response(d):
@@ -179,3 +182,8 @@ def install_calls(app, db, sio, online, are_friends, now):
             call=calls.get(by_user.get(uid))
             if call and call["sids"].get(uid)==sid: finish(call,"Соединение потеряно")
     app.extensions["nexus_call_cleanup"]=cleanup
+    def block_pair(a,b):
+        with lock:
+            call=calls.get(by_user.get(a))
+            if call and b in call["users"]:finish(call,"Общение ограничено")
+    app.extensions["nexus_block_pair"]=block_pair

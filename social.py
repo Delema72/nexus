@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 from flask import request, session, jsonify, render_template, url_for, abort
 from werkzeug.utils import secure_filename
+import privacy
+import music
 
 def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_friends):
     def migrate():
@@ -44,6 +46,9 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
             
             """)
     migrate()
+    privacy.migrate(db)
+    music.migrate(db)
+    privacy.install_settings(app,db,socketio,logged_in,utc_now,online)
 
     def me(): return session["user_id"]
     def err(msg,status=400): return jsonify(error=msg),status
@@ -51,24 +56,27 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
     def txt(d,key,maxlen): return str(d.get(key) or "").strip()[:maxlen]
     def fileurl(value): return url_for("uploaded_file",filename=value) if value else None
     def user(c,uid):
-        return c.execute("SELECT id,username,display_name,avatar,cover,birth_date,city,bio,website,show_music,show_friends,role,is_banned FROM users WHERE id=?",(uid,)).fetchone()
+        return c.execute("SELECT * FROM users WHERE id=?",(uid,)).fetchone()
     def age(birth):
         try:
             d=date.fromisoformat(birth); today=date.today()
             return today.year-d.year-((today.month,today.day)<(d.month,d.day))
         except (ValueError,TypeError): return None
-    def public(u):
-        return dict(id=u["id"],username=u["username"],name=u["display_name"] or u["username"],avatar=fileurl(u["avatar"]),age=age(u["birth_date"]),online=bool(online.get(u["id"])))
+    def public(c,u):
+        viewers=me(); uid=u["id"]
+        return dict(id=uid,username=u["username"],name=u["display_name"] or u["username"],avatar=fileurl(u["avatar"]),age=age(u["birth_date"]) if privacy.personal_visible(c,uid,viewers,"age",u) else None,online=bool(online.get(uid)) if privacy.allows(c,uid,viewers,"online",u) else None)
+    def permissions(c,u):
+        uid=u["id"]
+        return {"can_message":privacy.allows(c,uid,me(),"messages",u),"can_call":privacy.allows(c,uid,me(),"calls",u),"can_request":privacy.allows(c,uid,me(),"requests",u),"can_invite":privacy.allows(c,uid,me(),"groups",u)}
     def relation(c,uid):
         if uid==me(): return "self"
         if are_friends(c,me(),uid): return "friend"
         r=c.execute("SELECT sender_id FROM friend_requests WHERE status='pending' AND ((sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?)) ORDER BY id DESC LIMIT 1",(me(),uid,uid,me())).fetchone()
         return ("outgoing" if r["sender_id"]==me() else "incoming") if r else "none"
     def friends(c,uid):
-        return [public(r) for r in c.execute("SELECT u.* FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=? THEN f.user_high ELSE f.user_low END WHERE (f.user_low=? OR f.user_high=?) AND u.is_banned=0 ORDER BY COALESCE(u.display_name,u.username)",(uid,uid,uid))]
-    def notify(c,uid,body,href):
-        if uid!=me():
-            c.execute("INSERT INTO notifications(user_id,body,href,created_at) VALUES(?,?,?,?)",(uid,body,href,utc_now()))
+        return [public(c,r)|permissions(c,r) for r in c.execute("SELECT u.* FROM friendships f JOIN users u ON u.id=CASE WHEN f.user_low=? THEN f.user_high ELSE f.user_low END WHERE (f.user_low=? OR f.user_high=?) AND u.is_banned=0 ORDER BY COALESCE(u.display_name,u.username)",(uid,uid,uid)) if not privacy.blocked(c,me(),r["id"])]
+    def notify(c,uid,body,href,kind="activity"):
+        privacy.notify(c,uid,me(),body,href,kind,utc_now())
     def mentions(c,body,href):
         for name in list(set(re.findall(r"(?<!\w)@([\w]{3,24})",body)))[:20]:
             r=c.execute("SELECT id FROM users WHERE username=? COLLATE NOCASE",(name,)).fetchone()
@@ -95,25 +103,26 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
         return deco
     def shell():
         with db() as c: u=user(c,me())
-        return render_template("social.html",me=public(u),role=u["role"])
+        return render_template("social.html",me=public(c,u)|{"theme":u["theme"]},role=u["role"])
     # Preserve public URLs; legacy cinema and moderation remain available.
     for route in ("feed","other","chat","profile","music_page","communities_page","community_detail"):
         app.view_functions[route]=logged_in(lambda **kwargs:shell())
-    for route in ("/friends","/notifications","/profile/edit","/profile/<int:uid>"):
+    for route in ("/friends","/notifications","/profile/edit","/profile/<int:uid>","/settings"):
         app.add_url_rule(route,endpoint="shell_"+route,view_func=logged_in(lambda **kwargs:shell()))
 
     @endpoint("/me")
     def current():
         with db() as c:
             u=user(c,me())
-            return jsonify(public(u)|{"birth_date":u["birth_date"],"city":u["city"],"bio":u["bio"],"cover":fileurl(u["cover"]),"show_music":bool(u["show_music"]),"show_friends":bool(u["show_friends"]),"website":u["website"],"role":u["role"]})
+            return jsonify(public(c,u)|{"birth_date":u["birth_date"],"city":u["city"],"bio":u["bio"],"cover":fileurl(u["cover"]),"show_music":bool(u["show_music"]),"show_friends":bool(u["show_friends"]),"website":u["website"],"role":u["role"],"theme":u["theme"]})
 
     @endpoint("/profile/<int:uid>")
     def profile(uid):
         with db() as c:
             u=user(c,uid)
-            if not u or u["is_banned"]: return err("Пользователь не найден",404)
-            return jsonify(public(u)|{"city":u["city"],"bio":u["bio"],"website":u["website"],"cover":fileurl(u["cover"]),"relation":relation(c,uid),"friends":friends(c,uid) if uid==me() or u["show_friends"] else [],"music":tracks(c,uid,include_uploads=uid==me()) if uid==me() or u["show_music"] else []})
+            if not u or u["is_banned"] or privacy.blocked(c,me(),uid): return err("Профиль недоступен",404)
+            viewer=me(); opened=privacy.allows(c,uid,viewer,"profile",u)
+            return jsonify(public(c,u)|permissions(c,u)|{"closed":not opened,"city":u["city"] if privacy.personal_visible(c,uid,viewer,"city",u) else None,"bio":u["bio"] if opened else None,"website":u["website"] if opened else None,"cover":fileurl(u["cover"]) if opened else None,"relation":relation(c,uid),"friends":friends(c,uid) if privacy.personal_visible(c,uid,viewer,"friends",u) else [],"music":tracks(c,uid) if privacy.personal_visible(c,uid,viewer,"music",u) else [],"friends_hidden":not privacy.personal_visible(c,uid,viewer,"friends",u),"music_hidden":not privacy.personal_visible(c,uid,viewer,"music",u),"posts_hidden":not privacy.personal_visible(c,uid,viewer,"posts",u)})
     @endpoint("/profile",("POST",))
     def edit_profile():
         d=data(); birth=txt(d,"birth_date",10)
@@ -122,21 +131,25 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
             av=media("avatar","avatar",images,5); cv=media("cover","cover",images,8)
         except ValueError as ex: return err(str(ex))
         with db() as c:
-            c.execute("UPDATE users SET display_name=?,city=?,bio=?,website=?,birth_date=?,show_music=?,show_friends=?,avatar=COALESCE(?,avatar),cover=COALESCE(?,cover) WHERE id=?",(txt(d,"name",40),txt(d,"city",80),txt(d,"bio",500),txt(d,"website",160),birth or None,int(d.get("show_music")=="1"),int(d.get("show_friends")=="1"),av,cv,me()))
+            c.execute("UPDATE users SET display_name=?,city=?,bio=?,website=?,birth_date=?,avatar=COALESCE(?,avatar),cover=COALESCE(?,cover) WHERE id=?",(txt(d,"name",40),txt(d,"city",80),txt(d,"bio",500),txt(d,"website",160),birth or None,av,cv,me()))
+            for k in ("music","friends"):
+                if "show_"+k in d:
+                    enabled=d.get("show_"+k)=="1"
+                    c.execute(f"UPDATE users SET show_{k}=?,priv_{k}=? WHERE id=?",(int(enabled),"everyone" if enabled else "nobody",me()))
         return jsonify(ok=True)
     @endpoint("/people")
     def people():
         q=request.args.get("q","").strip()[:80]
         with db() as c:
             if q:
-                rows=[r for r in c.execute("SELECT * FROM users WHERE id<>? AND is_banned=0",(me(),)) if q.casefold() in (r["username"]+" "+(r["display_name"] or "")).casefold()][:80]
-                return jsonify([public(r)|{"relation":relation(c,r["id"])} for r in rows])
+                rows=[r for r in c.execute("SELECT * FROM users WHERE id<>? AND is_banned=0",(me(),)) if q.casefold() in (r["username"]+" "+(r["display_name"] or "")).casefold() and privacy.allows(c,r["id"],me(),"search",r)][:80]
+                return jsonify([public(c,r)|permissions(c,r)|{"relation":relation(c,r["id"])} for r in rows])
             return jsonify([r|{"relation":"friend"} for r in friends(c,me())])
     @endpoint("/requests")
     def requests():
         with db() as c:
             rows=c.execute("SELECT u.*,r.id request_id FROM friend_requests r JOIN users u ON u.id=r.sender_id WHERE r.recipient_id=? AND r.status='pending' AND u.is_banned=0 ORDER BY r.id",(me(),)).fetchall()
-            return jsonify([public(r)|{"request_id":r["request_id"]} for r in rows])
+            return jsonify([public(c,r)|{"request_id":r["request_id"]} for r in rows])
     @endpoint("/friends/<int:uid>",("DELETE",))
     def remove_friend(uid):
         with db() as c: c.execute("DELETE FROM friendships WHERE user_low=? AND user_high=?",tuple(sorted((uid,me()))))
@@ -155,17 +168,17 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
         return jsonify(ok=True)
     def can_post(c,p):
         if not p: return False
-        return p["community_id"] is None or bool(c.execute("SELECT 1 FROM community_members WHERE community_id=? AND user_id=?",(p["community_id"],me())).fetchone())
+        return privacy.personal_visible(c,p["user_id"],me(),"posts") if p["community_id"] is None else bool(c.execute("SELECT 1 FROM community_members WHERE community_id=? AND user_id=?",(p["community_id"],me())).fetchone())
     def post_json(c,p,depth=0):
         a=user(c,p["user_id"])
         comments=[]
         for cm in c.execute("SELECT * FROM comments WHERE post_id=? ORDER BY id DESC LIMIT 100",(p["id"],)):
-            comments.append(dict(cm)|{"author":public(user(c,cm["user_id"]))})
+            comments.append(dict(cm)|{"author":public(c,user(c,cm["user_id"]))})
         repost=None
         if p["repost_id"] and depth==0:
             original=c.execute("SELECT * FROM posts WHERE id=?",(p["repost_id"],)).fetchone()
             if can_post(c,original): repost=post_json(c,original,1)
-        return dict(p)|{"author":public(a),"media":fileurl(p["media"]),"likes":c.execute("SELECT COUNT(*) FROM post_likes WHERE post_id=?",(p["id"],)).fetchone()[0],"liked":bool(c.execute("SELECT 1 FROM post_likes WHERE post_id=? AND user_id=?",(p["id"],me())).fetchone()),"comments":list(reversed(comments)),"repost":repost}
+        return dict(p)|{"author":public(c,a),"media":fileurl(p["media"]),"likes":c.execute("SELECT COUNT(*) FROM post_likes WHERE post_id=?",(p["id"],)).fetchone()[0],"liked":bool(c.execute("SELECT 1 FROM post_likes WHERE post_id=? AND user_id=?",(p["id"],me())).fetchone()),"comments":list(reversed(comments)),"can_comment":bool(p["community_id"]) or privacy.allows(c,p["user_id"],me(),"comments"),"repost":repost}
     @endpoint("/posts")
     def posts():
         community=request.args.get("community",type=int)
@@ -231,6 +244,7 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
         with db() as c:
             p=c.execute("SELECT * FROM posts WHERE id=?",(pid,)).fetchone()
             if not can_post(c,p): return err("Запись недоступна",404)
+            if not p["community_id"] and not privacy.allows(c,p["user_id"],me(),"comments"):return err("Автор ограничил комментарии",403)
             if parent:
                 pr=c.execute("SELECT user_id FROM comments WHERE id=? AND post_id=?",(parent,pid)).fetchone()
                 if not pr: return err("Комментарий не найден",404)
@@ -241,7 +255,7 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
         return jsonify(ok=True)
     def pair(uid): return tuple(sorted((me(),uid)))
     def direct_access(c,uid):
-        return user(c,uid) and uid!=me() and (are_friends(c,me(),uid) or c.execute("SELECT 1 FROM messages WHERE (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?) LIMIT 1",(me(),uid,uid,me())).fetchone())
+        return user(c,uid) and uid!=me() and (privacy.allows(c,uid,me(),"messages") or are_friends(c,me(),uid) or c.execute("SELECT 1 FROM direct_chats WHERE user_low=? AND user_high=?",pair(uid)).fetchone() or c.execute("SELECT 1 FROM messages WHERE (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?) LIMIT 1",(me(),uid,uid,me())).fetchone())
     @endpoint("/chats")
     def chats():
         q=request.args.get("q","").lower()
@@ -251,7 +265,7 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
             for u in rows:
                 uid=u["id"]; last=c.execute("SELECT * FROM messages WHERE (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?) ORDER BY id DESC LIMIT 1",(me(),uid,uid,me())).fetchone()
                 count=c.execute("SELECT COUNT(*) FROM messages WHERE recipient_id=? AND sender_id=? AND read_at IS NULL",(me(),uid)).fetchone()[0]
-                output.append(public(u)|{"key":f"u{uid}","last":last["body"] or "Фото" if last else "Начни переписку","time":last["created_at"] if last else None,"unread":count})
+                output.append(public(c,u)|{"key":f"u{uid}","last":last["body"] or "Фото" if last else "Начни переписку","time":last["created_at"] if last else None,"unread":count})
             for g in c.execute("SELECT g.*,p.left_at,p.last_read FROM groups_chat g JOIN group_people p ON p.group_id=g.id WHERE p.user_id=?",(me(),)):
                 last=c.execute("SELECT * FROM group_messages WHERE group_id=? AND (? IS NULL OR created_at<=?) ORDER BY id DESC LIMIT 1",(g["id"],g["left_at"],g["left_at"])).fetchone()
                 count=c.execute("SELECT COUNT(*) FROM group_messages WHERE group_id=? AND user_id<>? AND id>? AND (? IS NULL OR created_at<=?)",(g["id"],me(),g["last_read"],g["left_at"],g["left_at"])).fetchone()[0]
@@ -259,8 +273,9 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
             return jsonify(sorted([r for r in output if q in r["name"].lower()],key=lambda r:r["time"] or "",reverse=True))
     @endpoint("/chats/direct/<int:uid>",("POST",))
     def create_direct(uid):
+        if uid==me(): return err("Нельзя создать диалог с собой")
         with db() as c:
-            if not are_friends(c,me(),uid): return err("Сначала добавь пользователя в друзья",403)
+            if not privacy.allows(c,uid,me(),"messages"): return err("Пользователь ограничил личные сообщения",403)
             c.execute("INSERT OR IGNORE INTO direct_chats VALUES(?,?,?)",(*pair(uid),utc_now()))
         return jsonify(key=f"u{uid}")
     @endpoint("/groups",("POST",))
@@ -271,11 +286,11 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
         except (TypeError,ValueError): return err("Некорректные участники")
         if not 1<=len(ids)<=49: return err("Выбери от 1 до 49 друзей")
         with db() as c:
-            if any(not are_friends(c,me(),i) for i in ids): return err("Можно добавить только друзей",403)
+            if any(not privacy.allows(c,i,me(),"groups") for i in ids): return err("Некоторые участники ограничили приглашения в группы",403)
             gid=c.execute("INSERT INTO groups_chat(name,owner_id,created_at) VALUES(?,?,?)",(name,me(),utc_now())).lastrowid
             for i in ids|{me()}:
                 c.execute("INSERT INTO group_people(group_id,user_id,joined_at) VALUES(?,?,?)",(gid,i,utc_now()))
-                notify(c,i,"Тебя добавили в группу "+name,f"/chat?open=g{gid}")
+                notify(c,i,"Тебя добавили в группу "+name,f"/chat?open=g{gid}","groups")
         for i in ids: socketio.emit("social_refresh",{},room=f"user:{i}")
         return jsonify(key=f"g{gid}")
     def membership(c,gid):
@@ -289,11 +304,11 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
                 p=membership(c,uid)
                 if not p: return err("Нет доступа к группе",403)
                 g=c.execute("SELECT * FROM groups_chat WHERE id=?",(uid,)).fetchone()
-                people=[public(r) for r in c.execute("SELECT u.* FROM group_people p JOIN users u ON u.id=p.user_id WHERE p.group_id=? AND p.left_at IS NULL",(uid,))]
+                people=[public(c,r) for r in c.execute("SELECT u.* FROM group_people p JOIN users u ON u.id=p.user_id WHERE p.group_id=? AND p.left_at IS NULL",(uid,))]
                 meta={"name":g["name"],"members":people,"owner":g["owner_id"],"left":bool(p["left_at"]),"can_send":not p["left_at"]}
             else:
                 if not direct_access(c,uid): return err("Нет доступа к переписке",403)
-                u=user(c,uid); meta=public(u)|{"can_send":are_friends(c,me(),uid),"left":False}
+                u=user(c,uid); meta=public(c,u)|{"can_send":privacy.allows(c,uid,me(),"messages",u),"can_call":privacy.allows(c,uid,me(),"calls",u),"left":False}
             if request.method=="POST":
                 if not meta["can_send"]: return err("Переписка недоступна",403)
                 body=txt(data(),"body",4000)
@@ -307,16 +322,16 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
                     c.execute("INSERT INTO messages(sender_id,recipient_id,body,media,created_at,delivered_at) VALUES(?,?,?,?,?,?)",(me(),uid,body,f,now,now if online.get(uid) else None))
                     c.execute("INSERT OR IGNORE INTO direct_chats VALUES(?,?,?)",(*pair(uid),now))
                     recipients=[uid]
-                for i in recipients: notify(c,i,session["username"]+": "+(body[:100] or "Фото"),f"/chat?open={ 'g'+str(uid) if group else 'u'+str(me())}")
+                for i in recipients: notify(c,i,session["username"]+": "+(body[:100] or "Фото"),f"/chat?open={ 'g'+str(uid) if group else 'u'+str(me())}","messages")
             elif group:
                 rows=c.execute("SELECT * FROM group_messages WHERE group_id=? AND (? IS NULL OR created_at<=?) ORDER BY id DESC LIMIT 300",(uid,p["left_at"],p["left_at"])).fetchall()
                 if rows: c.execute("UPDATE group_people SET last_read=MAX(last_read,?) WHERE group_id=? AND user_id=?",(rows[0]["id"],uid,me()))
-                return jsonify(meta=meta,messages=[dict(r)|{"sender_id":r["user_id"],"author":public(user(c,r["user_id"])),"media":fileurl(r["media"]),"read_count":c.execute("SELECT COUNT(*) FROM group_people WHERE group_id=? AND user_id<>? AND last_read>=?",(uid,r["user_id"],r["id"])).fetchone()[0]} for r in reversed(rows)])
+                return jsonify(meta=meta,messages=[dict(r)|{"sender_id":r["user_id"],"author":public(c,user(c,r["user_id"])),"media":fileurl(r["media"]),"read_count":c.execute("SELECT COUNT(*) FROM group_people WHERE group_id=? AND user_id<>? AND last_read>=?",(uid,r["user_id"],r["id"])).fetchone()[0]} for r in reversed(rows)])
             else:
                 changed=c.execute("UPDATE messages SET read_at=?,delivered_at=COALESCE(delivered_at,?) WHERE sender_id=? AND recipient_id=? AND read_at IS NULL",(now,now,uid,me())).rowcount
                 rows=c.execute("SELECT * FROM messages WHERE (sender_id=? AND recipient_id=?) OR (sender_id=? AND recipient_id=?) ORDER BY id DESC LIMIT 300",(me(),uid,uid,me())).fetchall()
                 if changed: socketio.emit("message_read",{"key":"u"+str(me())},room=f"user:{uid}")
-                return jsonify(meta=meta,messages=[dict(r)|{"media":fileurl(r["media"]),"author":public(user(c,r["sender_id"]))} for r in reversed(rows)])
+                return jsonify(meta=meta,messages=[dict(r)|{"media":fileurl(r["media"]),"author":public(c,user(c,r["sender_id"]))} for r in reversed(rows)])
         for i in recipients+[me()]: socketio.emit("chat_update",{"key":"g"+str(uid) if group else "u"+str(uid if i==me() else me())},room=f"user:{i}")
         return jsonify(ok=True)
     @endpoint("/calls/<int:uid>")
@@ -344,9 +359,9 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
             elif action=="add":
                 try: uid=int(d.get("user_id"))
                 except (ValueError,TypeError): return err("Выбери друга")
-                if not are_friends(c,me(),uid): return err("Можно добавлять только друзей",403)
+                if not privacy.allows(c,uid,me(),"groups"): return err("Пользователь ограничил приглашения в группы",403)
                 c.execute("INSERT INTO group_people(group_id,user_id,joined_at) VALUES(?,?,?) ON CONFLICT(group_id,user_id) DO UPDATE SET left_at=NULL",(gid,uid,utc_now()))
-                notify(c,uid,"Тебя добавили в группу "+g["name"],f"/chat?open=g{gid}")
+                notify(c,uid,"Тебя добавили в группу "+g["name"],f"/chat?open=g{gid}","groups")
             elif action=="remove":
                 try: uid=int(d.get("user_id"))
                 except (ValueError,TypeError): return err("Выбери участника")
@@ -379,7 +394,7 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
             r=c.execute("SELECT * FROM communities WHERE id=?",(cid,)).fetchone()
             if not r: return err("Сообщество не найдено",404)
             if request.method=="GET":
-                return jsonify(comm_json(c,r)|{"members":[public(u) for u in c.execute("SELECT u.* FROM community_members m JOIN users u ON u.id=m.user_id WHERE m.community_id=?",(cid,))]})
+                return jsonify(comm_json(c,r)|{"members":[public(c,u) for u in c.execute("SELECT u.* FROM community_members m JOIN users u ON u.id=m.user_id WHERE m.community_id=?",(cid,))]})
             if request.method=="DELETE":
                 if r["owner_id"]!=me(): return err("Нет доступа",403)
                 c.execute("DELETE FROM communities WHERE id=?",(cid,))
@@ -397,14 +412,36 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
                     c.execute("UPDATE communities SET name=?,description=?,avatar=COALESCE(?,avatar),cover=COALESCE(?,cover) WHERE id=?",(name,txt(d,"description",500),av,cv,cid))
                 else: return err("Нет доступа или неверное действие",403)
         return jsonify(ok=True)
-    def tracks(c,uid,include_uploads=True):
+    def tracks(c,uid):
         result=[dict(r)|{"kind":"catalog"} for r in c.execute("SELECT * FROM saved_tracks WHERE user_id=? ORDER BY id DESC",(uid,))]
-        if include_uploads: result += [dict(r)|{"kind":"upload","audio":fileurl(r["filename"])} for r in c.execute("SELECT * FROM music_tracks WHERE user_id=? ORDER BY id DESC",(uid,))]
+        result += [music.record(r,me()) for r in c.execute("SELECT t.* FROM music_tracks t JOIN users u ON u.id=t.user_id WHERE u.is_banned=0 AND (t.user_id=? OR EXISTS(SELECT 1 FROM music_favorites f WHERE f.track_id=t.id AND f.user_id=?)) ORDER BY t.id DESC",(uid,uid))]
         return result
     @endpoint("/music")
     def library():
         with db() as c:
             return jsonify(tracks=tracks(c,me()),playlists=[dict(r)|{"items":[dict(i) for i in c.execute("SELECT kind,track_id FROM playlist_items WHERE playlist_id=?",(r["id"],))]} for r in c.execute("SELECT * FROM playlists WHERE user_id=?",(me(),))])
+    @endpoint("/music/public")
+    def public_music():
+        q=request.args.get("q","").strip()[:100].casefold()
+        try: before=max(0,int(request.args.get("before",0)))
+        except ValueError:return err("Некорректная страница")
+        with db() as c:
+            c.create_function("nx_fold",1,lambda v:(v or "").casefold())
+            rows=c.execute("""SELECT t.*,EXISTS(SELECT 1 FROM music_favorites f WHERE f.track_id=t.id AND f.user_id=?) AS saved
+              FROM music_tracks t JOIN users u ON u.id=t.user_id WHERE u.is_banned=0 AND (?=0 OR t.id<?)
+              AND instr(nx_fold(t.title||' '||t.artist),?)>0 ORDER BY t.id DESC LIMIT 51""",(me(),before,before,q)).fetchall()
+            return jsonify(tracks=[music.record(r,me())|{"saved":bool(r["saved"])} for r in rows[:50]],next_before=rows[49]["id"] if len(rows)>50 else None)
+    @endpoint("/music/public/<int:tid>/save",("POST","DELETE"))
+    def public_save(tid):
+        with db() as c:
+            t=music.visible(c,tid)
+            if not t:return err("Трек не найден",404)
+            if request.method=="POST":
+                if t["user_id"]!=me():c.execute("INSERT OR IGNORE INTO music_favorites(user_id,track_id) VALUES(?,?)",(me(),tid))
+            else:
+                c.execute("DELETE FROM music_favorites WHERE user_id=? AND track_id=?",(me(),tid))
+                c.execute("DELETE FROM playlist_items WHERE kind='upload' AND track_id=? AND playlist_id IN (SELECT id FROM playlists WHERE user_id=?)",(tid,me()))
+        return jsonify(ok=True)
     @endpoint("/music/save",("POST",))
     def save_track():
         d=data()
@@ -447,9 +484,13 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
                     if kind not in ("catalog","upload"): return err("Тип трека")
                     try: tid=int(d.get("track_id"))
                     except (ValueError,TypeError): return err("Некорректный трек")
-                    table="saved_tracks" if kind=="catalog" else "music_tracks"
-                    if not c.execute(f"SELECT 1 FROM {table} WHERE id=? AND user_id=?",(tid,me())).fetchone(): return err("Трек не найден",404)
-                    if action=="add": c.execute("INSERT OR IGNORE INTO playlist_items VALUES(?,?,?)",(pid,kind,tid))
+                    if action=="add":
+                        if kind=="upload":
+                            t=music.visible(c,tid)
+                            if not t:return err("Трек не найден",404)
+                            if t["user_id"]!=me():c.execute("INSERT OR IGNORE INTO music_favorites VALUES(?,?)",(me(),tid))
+                        elif not c.execute("SELECT 1 FROM saved_tracks WHERE id=? AND user_id=?",(tid,me())).fetchone():return err("Трек не найден",404)
+                        c.execute("INSERT OR IGNORE INTO playlist_items VALUES(?,?,?)",(pid,kind,tid))
                     else: c.execute("DELETE FROM playlist_items WHERE playlist_id=? AND kind=? AND track_id=?",(pid,kind,tid))
                 else: return err("Неизвестное действие")
         return jsonify(ok=True)
@@ -459,6 +500,10 @@ def install(app, db, socketio, logged_in, utc_now, online, upload_dir, are_frien
     def private_media():
         if request.endpoint!="uploaded_file" or not session.get("user_id"): return
         name=(request.view_args or {}).get("filename","")
+        if name.startswith("cover_"):
+            with db() as c:
+                owner=c.execute("SELECT id FROM users WHERE cover=?",(name,)).fetchone()
+                if not owner or not privacy.allows(c,owner[0],me(),"profile"):abort(403)
         if name.startswith(("message_","post_")):
             with db() as c:
                 if name.startswith("message_"):
