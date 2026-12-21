@@ -1,75 +1,167 @@
-NEXUS Messenger + Watch Party
+NEXUS — обновлённая версия (v8)
+================================
 
-DEPLOY
-1. Upload all files from this folder to the root of your GitHub repository.
-2. In Render use Python web service, build command: pip install -r requirements.txt
-3. Start command: gunicorn --worker-class gthread --workers 1 --threads 100 --bind 0.0.0.0:$PORT app:app
-4. Set a persistent disk and DATABASE_PATH=/var/data/nexus.db, mounted at /var/data. Without persistent storage, accounts and messages may disappear after redeploy/restart.
-5. Set SECRET_KEY to a long random secret. Keep COOKIE_SECURE=true for HTTPS.
+Это продолжение NEXUS-stage1.zip, не новая пустая заготовка.
+Flask, SQLite, Socket.IO и WebRTC сохранены. Старые таблицы не
+пересоздаются, новые столбцы и таблицы добавляются при запуске.
+Перед обновлением рабочего проекта обязательно сделай резервную копию.
 
-EMAIL
-Registration requires an email address, but email confirmation is currently disabled.
-No verification codes or emails are sent. The optional newsletter consent checkbox
-is separate and defaults to off. Existing accounts can log in without email verification.
-No SMTP environment variables are required.
+ЛОКАЛЬНЫЙ ЗАПУСК
+----------------
+1. Распакуй архив в одну папку.
+2. Установи Python 3.10+ (рекомендуется 3.12).
+3. В терминале из папки проекта:
+   python -m venv .venv
 
-VOICE CHAT
-WebRTC peer-to-peer voice is included. STUN servers are configured by default. For reliable connections across restrictive mobile networks, configure a TURN relay:
-TURN_URL=turn:your-turn-host:3478
-TURN_USERNAME=your-turn-username
-TURN_CREDENTIAL=your-turn-credential
-A TURN service is not included; use a trusted provider or host coturn. Never publish TURN credentials in frontend code.
+   Windows:
+   .venv\Scripts\activate
 
-WATCH PARTY
-- A room link invites participants.
-- YouTube IFrame Player API is used for YouTube videos.
-- VK embedded player/API is used where the video and VK permit embedding and remote control.
-- Play, pause, seek and room chat are relayed through Socket.IO.
-- Playback state is stored server-side with a timestamp. Other viewers do not depend on the room creator keeping their tab open.
+   Linux/macOS:
+   source .venv/bin/activate
 
-IMPORTANT BROWSER LIMITS
-No website can guarantee continuous video playback or microphone calling after an iPhone locks the screen or iOS suspends Safari. Screen Wake Lock only helps while the page is active and supported. Background audio/call behavior is controlled by iOS, browser policies and the embedded video provider. YouTube/VK may block embedding, autoplay, or remote control for individual videos. The app does not bypass those restrictions.
+   pip install -r requirements.txt
+   python app.py
 
-SECURITY / OPERATIONS
-- Use one Gunicorn worker for this in-memory Socket.IO presence implementation.
-- Use persistent disk/database backups for production.
-- Configure a TURN server for dependable WebRTC across NATs.
-- TURN is an external service and must be configured in Render for dependable voice connections.
+4. Открой http://localhost:5001 .
+   Создай два аккаунта, отправь заявку, прими её и начни переписку.
+   Для локального HTTP cookie по умолчанию не требуют HTTPS.
+   Микрофон/камера работают на localhost либо HTTPS; на обычном HTTP
+   по IP телефона браузер может не дать доступ к ним.
 
-LATEST FIXES IN THIS BUILD
-- WebRTC ICE candidates are queued until the remote SDP is installed, avoiding a common race during call setup.
-- Voice can be disconnected explicitly; disconnecting also stops the local microphone and closes peer connections.
-- WebRTC signaling is delivered only to the target participant's active sockets in the current room.
-- Room chat history now requires the requester to have joined that room.
-- Rejoining the same room from another tab no longer creates a duplicate participant-joined event.
-- Guests see source selection disabled; only the room creator can change the video.
-- Mobile controls use larger touch targets and a full-width seek bar on narrow screens.
-- Joining a room no longer initializes the video player twice; room snapshots load a source only when it changes, avoiding duplicate-player races after reconnects.
+РАЗВЁРТЫВАНИЕ ИЗ СУЩЕСТВУЮЩЕГО РЕПОЗИТОРИЯ
+------------------------------------------
+1. Останови сервер и сохрани SQLite-базу, папку uploads и секрет.
+2. Замени исходники в репозитории файлами из архива, НЕ удаляй базу.
+   Не загружай сам файл БД или секреты в публичный Git.
+3. Render: build command: pip install -r requirements.txt
+   start command:
+   gunicorn --worker-class gthread --workers 1 --threads 100 --bind 0.0.0.0:$PORT app:app
+4. Переменные окружения:
+   SECRET_KEY = длинный постоянный случайный секрет
+   COOKIE_SECURE = true (публичный сервис должен использовать HTTPS)
+   DATABASE_PATH = /var/data/nexus.db
+   UPLOAD_DIR = /var/data/uploads
+   ADMIN_USERNAMES = логины администраторов через запятую (необязательно)
+5. /var/data — подключённый постоянный диск. Для Render нужен тариф,
+   который разрешает persistent disk. На бесплатном эфемерном диске
+   данные могут пропасть после перезапуска или деплоя.
+6. Проверь /health — статус ok. Затем войди старым аккаунтом.
+   Если обновляешь существующий Render, сохрани прежние значения
+   DATABASE_PATH и UPLOAD_DIR, если они указывают на постоянный диск.
+7. Один worker обязателен: онлайн-статусы и активная сигнализация
+   хранятся в памяти процесса.
 
-VALIDATION NOTE
-Python compilation and both JavaScript syntax checks passed for this archive. Flask runtime tests could not be run in this environment because Flask dependencies were unavailable and package installation was blocked by network access. Full two-device WebRTC/video tests were not run. Configure TURN for dependable calling and test with two real devices before treating voice as production-ready.
+НАВИГАЦИЯ
+---------
+Сверху название NEXUS по центру, уведомления и фотография текущего
+профиля. Снизу: Лента, Сообщения, Друзья, Другое.
+В открытой переписке общая навигация скрывается, есть кнопка назад.
+Уведомления, друзья и заявки открываются отдельно. В заявках показывается
+один пользователь за раз; после решения загружается следующая заявка.
+Профиль редактируется на отдельной странице.
+В «Другое» только сообщества и музыка.
 
+РЕАЛИЗОВАНО
+-----------
+* Лента друзей и свои записи. Фото/видео, лайки, комментарии, ответы,
+  репосты, редактирование и удаление. До 25 МБ на медиа (общий HTTP
+  multipart лимит 32 МБ). Форматы: JPEG/PNG/WebP/GIF; MP4/WebM/MOV
+  (воспроизведение зависит от кодека и браузера).
+* Свои и чужие профили, имя, логин, возраст по дате рождения, город,
+  о себе, аватар/обложка, фотографии публикаций, друзья, музыка.
+  Настройки видимости друзей и сохранённой каталожной музыки.
+* Вход по логину или почте, регистрация с повтором пароля от 6
+  символов. Желательно использовать уникальный длинный пароль.
+  Подтверждение почты, восстановление пароля по email и push-уведомления
+  при закрытой вкладке не подключены.
+* Личные и групповые чаты, поиск, фото, история, получение/прочтение
+  сообщений, участники, переименование, добавление/удаление участника,
+  выход из группы с сохранением доступной истории. Звонки — личные.
+* Сообщества: создание, название, описание, аватар, обложка, поиск,
+  вступление/выход, участники и публикации с лайками/комментариями.
+  Администратор-владелец редактирует/удаляет сообщество.
+* Музыка: Jamendo, свои аудиофайлы, сохранение каталожных треков,
+  плейлисты, добавление/удаление/переименование, общий аудиоплеер
+  с предыдущим/следующим треком. Собственные загрузки приватны.
+* Уведомления сохраняются в SQLite. Приглашения, заявки, принятие
+  заявок, сообщения, лайки, комментарии, упоминания, звонки.
+* Жалобы и существующая панель модерации /admin сохранены.
+* Активный звонок живёт в общей оболочке социальной сети, поэтому
+  переходы через нижнее меню не уничтожают WebRTC-объект.
+* История звонков, входящий экран, сворачивание, микрофон, камера,
+  смена камеры, полноэкранная панель, согласие на переход в видео.
+* Совместный просмотр из установленного звонка, после согласия
+  второго участника. Общий источник, play/pause, перемотка, коррекция
+  времени, управление микрофоном в полноэкранной панели.
 
-FRIENDS AND WATCH INVITATIONS
-- The default sidebar list shows accepted friends only.
-- Search finds other registered users; send a friend request from the result.
-- The recipient can accept or decline. Direct messages and calls are available only after friendship is accepted.
-- In a friend's chat, use "Смотреть вместе" to create a cinema room and send a watch invitation.
-- The invited friend can accept or decline the request in the messenger. Accepting opens the same room.
-- Either friend can initiate a watch request; the feature is symmetric.
-- Friendships and requests are stored in SQLite and survive app restarts when a persistent disk is configured.
+ЗВОНКИ И ПРОСМОТР
+-----------------
+1. Добавь друга, открой чат, нажми «⋯» → «Аудиозвонок» или «Видеозвонок».
+2. На втором устройстве прими вызов, разреши микрофон и камеру.
+3. После статуса «На связи» нажми «Смотреть вместе» и получи согласие.
+4. Вставь HTTPS-ссылку на конкретное видео YouTube/VK или прямую ссылку
+   на MP4/WebM/MOV. Для теста рекомендуется короткий собственный MP4.
+   Кнопками управления можно играть, ставить паузу и перематывать.
+5. Если браузер запретил автозапуск, нажми воспроизведение вручную.
 
+Для звонков из разных сетей необходима HTTPS-публикация и часто
+нужен TURN-сервер (например coturn). В Render:
+    TURN_URL=turn:YOUR_TURN_HOST:3478
+    TURN_USERNAME=YOUR_TURN_USER
+    TURN_CREDENTIAL=YOUR_TURN_PASSWORD
+Для производства предпочтительны временные TURN-учётные данные.
+Без TURN только STUN; при строгом NAT/CGNAT звонок может не состояться.
+TURN-сервер в архив не входит.
 
-NEXUS v7 — PROFILE, MUSIC, COMMUNITIES, MODERATION
-- Profile settings: display name, bio, city, website and profile photo.
-- Music: Jamendo catalogue search/streaming plus private personal audio uploads. Uploaded tracks are only accessible to their owner. Supported uploads: MP3, OGG, WAV, M4A, AAC, FLAC, OPUS; 25 MB per file.
-- Jamendo setup: create an application at https://devportal.jamendo.com, copy its client_id, then add JAMENDO_CLIENT_ID in Render environment variables if you want to override the built-in project Client ID. The current project Client ID is preconfigured. No client secret is needed for read-only track search. Jamendo documentation lists a public test client_id only for testing; do not rely on that for a deployed app. The catalogue is disabled until this is configured.
-- Jamendo API terms currently provide free API access for non-commercial apps, with a stated monthly request limit. Every track has its own Creative Commons license; show the source and follow its attribution/NC/ND/SA conditions. Before monetizing NEXUS or using music in a commercial product, obtain written permission or the appropriate license from Jamendo/rightsholders. Do not cache or rehost catalogue audio.
-- Communities: create public communities, join them, and publish/read member-only discussion posts.
-- Moderation: set ADMIN_USERNAMES to comma-separated existing NEXUS usernames in Render. These accounts are promoted to admins during app startup. Admins can assign moderators and block/unblock users; moderators can review and close reports.
-- Upload storage: set UPLOAD_DIR to a directory on a persistent Render disk (for example /var/data/uploads). Without a persistent disk, avatars and uploaded audio can disappear after a deploy/restart. Keep the disk mounted and the directory writable by the app.
-- Phone-number registration is not enabled yet; the profile schema is prepared for later extension, but login remains username/password + email field at registration.
+YouTube может запретить встраивание отдельных роликов.
+VK-плеер использует доступные методы VK VideoPlayer; если API не
+предоставляет управление, видео открывается во встроенном плеере,
+но синхронизация не гарантируется. Если встраивание самого ролика
+запрещено, его не получится смотреть в NEXUS.
+Прямое видео должно быть общедоступным по HTTPS и поддерживаться
+браузером. Плеер не загружает видео через сервер NEXUS.
+Старый самостоятельный /cinema сохранён для старых приглашений
+и ссылок. Новое меню чата запускает просмотр именно внутри звонка.
+Новые звонки и активный просмотр не сохраняются после рестарта
+сервера; при потере сокета текущий звонок завершается, после
+переподключения нужно вызвать друга снова. Чаты и история остаются.
+iOS ограничивает работу сайта при блокировке экрана и сворачивании Safari;
+фоновый звонок не гарантируется.
 
-V7 VALIDATION
-- Added profile, private upload, Jamendo search, community membership/discussions and admin/moderator routes.
-- Python and JavaScript syntax checks are required before deploy. Flask runtime tests and two-account device tests must still be run on Render.
+МУЗЫКА
+------
+Старый Client ID из исходного проекта сохранён. Для собственного
+приложения укажи JAMENDO_CLIENT_ID в окружении. Если каталог недоступен,
+приложение покажет ошибку и всё равно позволит загрузить своё аудио.
+Доступность каталога и лицензии зависят от Jamendo. У каждого трека
+показывается источник/лицензия. Каталожные файлы не копируются и не
+раздаются сервером; в базе находятся метаданные и ссылки.
+Перед коммерческим использованием проверь условия Jamendo и лицензии
+треков. Загружай только музыку, которую имеешь право использовать.
+Загрузки пользователя приватны, даже если он включил показ каталожной
+музыки в профиле.
+
+СОХРАНЕНИЕ И ВОССТАНОВЛЕНИЕ
+-------------------------
+Останови сервер, сохрани установленный SECRET_KEY отдельно.
+Резервная копия (SQLite через backup API + файлы uploads):
+    python backup.py create nexus-backup.zip
+
+Восстановление на чистой установке:
+    python backup.py restore nexus-backup.zip
+
+Для явно разрешённой замены существующих данных:
+    python backup.py restore nexus-backup.zip --replace
+Перед --replace обязательно сохрани текущие данные отдельно.
+Не публикуй архив резервной копии: в нём личные переписки и файлы.
+Настрой регулярное резервное копирование вне папки сервера.
+
+ПРОВЕРКА
+--------
+    python tests/test_nexus.py
+Проверка изолированной временной SQLite базы; реальные данные не меняет.
+Дополнительно: node --check static/social.js
+                node --check static/calls.js
+
+Результаты и оставшиеся ограничения подробно перечислены в TESTING.txt.
+README-stage1.txt — прежняя инструкция, оставлена только для истории.

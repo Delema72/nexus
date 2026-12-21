@@ -25,13 +25,17 @@ app = Flask(__name__, template_folder="templates", static_folder="static")
 secret_key = os.environ.get("SECRET_KEY")
 if not secret_key:
     # Local-development fallback. Set SECRET_KEY in Render environment variables.
-    secret_key = "dev-only-change-this-secret-before-deploying"
-    app.logger.warning("SECRET_KEY is not set; using an insecure development key.")
+    secret_file = DATABASE_PATH.parent / ".nexus-secret"
+    if not secret_file.exists():
+        secret_file.write_text(secrets.token_hex(32))
+        secret_file.chmod(0o600)
+    secret_key = secret_file.read_text().strip()
+    app.logger.warning("SECRET_KEY is not set; using a generated local key.")
 app.config.update(
     SECRET_KEY=secret_key,
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
-    SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "true").lower() == "true",
+    SESSION_COOKIE_SECURE=os.environ.get("COOKIE_SECURE", "false").lower() == "true",
     MAX_CONTENT_LENGTH=32 * 1024 * 1024,
 )
 
@@ -39,7 +43,7 @@ app.config.update(
 socketio = SocketIO(
     app,
     async_mode="threading",
-    cors_allowed_origins=[],
+    cors_allowed_origins=None,
     logger=False,
     engineio_logger=False,
 )
@@ -56,7 +60,7 @@ def db():
 
 
 def utc_now():
-    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    return datetime.now(timezone.utc).isoformat()
 
 
 def init_db():
@@ -84,7 +88,6 @@ def init_db():
         admin_names = [x.strip().lower() for x in os.environ.get("ADMIN_USERNAMES", "").split(",") if x.strip()]
         for admin_name in admin_names:
             conn.execute("UPDATE users SET role='admin' WHERE username=? COLLATE NOCASE", (admin_name,))
-        conn.execute("UPDATE users SET email_verified=1 WHERE email_verified=0")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique ON users(email) WHERE email IS NOT NULL")
         conn.execute("""CREATE TABLE IF NOT EXISTS email_tokens (
             user_id INTEGER PRIMARY KEY,
@@ -183,13 +186,15 @@ def register():
             flash("Логин: 3–24 символа, буквы, цифры и _")
         elif not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             flash("Укажи корректный адрес электронной почты.")
-        elif len(password) < 6:
+        elif password != request.form.get("confirm_password", password):
+            flash("Пароли не совпадают.")
+        elif not 6 <= len(password) <= 128:
             flash("Пароль должен быть не короче 6 символов.")
         else:
             try:
                 with db() as conn:
                     conn.execute(
-                        "INSERT INTO users(username,password_hash,created_at,email,email_verified,email_marketing) VALUES(?,?,?,?,1,?)",
+                        "INSERT INTO users(username,password_hash,created_at,email,email_verified,email_marketing) VALUES(?,?,?,?,0,?)",
                         (name, generate_password_hash(password), utc_now(), email, marketing_opt_in),
                     )
                 flash("Аккаунт создан. Теперь можно войти.")
@@ -206,8 +211,8 @@ def login():
         password = request.form.get("password", "")
         with db() as conn:
             user = conn.execute(
-                "SELECT id, username, password_hash, is_banned FROM users WHERE username=? COLLATE NOCASE",
-                (name,),
+                "SELECT id, username, password_hash, is_banned FROM users WHERE username=? COLLATE NOCASE OR email=? COLLATE NOCASE",
+                (name,name),
             ).fetchone()
         if user and not user["is_banned"] and check_password_hash(user["password_hash"], password):
             session.clear()
@@ -335,7 +340,7 @@ def music_search():
             raise ValueError(payload.get("headers",{}).get("error_message") or "Jamendo API error")
         tracks=[]
         for t in payload.get("results",[]):
-            license_url=t.get("license_ccurl") or ""
+            license_url=(t.get("license_ccurl") or "").replace("http://creativecommons.org/","https://creativecommons.org/")
             if not t.get("audio") or not license_url: continue
             tracks.append({"id":t.get("id"),"title":t.get("name","Без названия"),"artist":t.get("artist_name") or "Неизвестный исполнитель","duration":int(float(t.get("duration") or 0)),"cover":t.get("album_image") or t.get("image"),"audio":t.get("audio"),"source":"Jamendo","license":license_url,"source_url":t.get("shareurl") or t.get("shorturl") or "https://www.jamendo.com"})
         return jsonify(tracks=tracks,source="Jamendo")
@@ -357,14 +362,14 @@ def music_mine():
 def music_upload():
     f=request.files.get("audio")
     if not f or not f.filename: return jsonify(error="Выбери аудиофайл"),400
-    ext=Path(secure_filename(f.filename)).suffix.lower()
+    ext=Path(f.filename).suffix.lower()
     if ext not in (".mp3", ".ogg", ".wav", ".m4a", ".aac", ".flac", ".opus"):
         return jsonify(error="Поддерживаются MP3, OGG, WAV, M4A, AAC, FLAC и OPUS"),400
     raw=f.read(25*1024*1024+1)
     if len(raw)>25*1024*1024: return jsonify(error="Максимальный размер файла 25 МБ"),413
     filename=f"track_{session['user_id']}_{secrets.token_hex(10)}{ext}"
     (UPLOAD_DIR/filename).write_bytes(raw)
-    title=Path(secure_filename(f.filename)).stem[:120] or "Моя музыка"
+    title=Path(f.filename.replace("\\","/")).stem[:120] or "Моя музыка"
     with db() as conn:
         cur=conn.execute("INSERT INTO music_tracks(user_id,title,artist,filename,created_at) VALUES(?,?,?, ?,?)",(session["user_id"],title,session["username"],filename,utc_now()))
     return jsonify(ok=True,id=cur.lastrowid,title=title,audio=url_for("uploaded_file",filename=filename))
@@ -376,6 +381,7 @@ def music_delete(track_id):
     with db() as conn:
         row=conn.execute("SELECT filename FROM music_tracks WHERE id=? AND user_id=?",(track_id,session["user_id"])).fetchone()
         if not row: return jsonify(error="Трек не найден"),404
+        conn.execute("DELETE FROM playlist_items WHERE kind='upload' AND track_id=? AND playlist_id IN (SELECT id FROM playlists WHERE user_id=?)",(track_id,session["user_id"]))
         conn.execute("DELETE FROM music_tracks WHERE id=?",(track_id,))
     try: (UPLOAD_DIR/Path(row["filename"]).name).unlink(missing_ok=True)
     except OSError: pass
@@ -737,6 +743,10 @@ def connected(auth=None):
     user_id = session.get("user_id")
     if not user_id:
         return False
+    with db() as conn:
+        u=conn.execute("SELECT is_banned FROM users WHERE id=?",(user_id,)).fetchone()
+        if not u or u[0]: return False
+        conn.execute("UPDATE messages SET delivered_at=COALESCE(delivered_at,?) WHERE recipient_id=?",(utc_now(),user_id))
     online.setdefault(user_id, set()).add(request.sid)
     join_room(f"user:{user_id}")
     emit("presence", {"user_id": user_id, "online": True}, broadcast=True)
@@ -745,6 +755,8 @@ def connected(auth=None):
 @socketio.on("disconnect")
 def disconnected(reason=None):
     user_id = session.get("user_id")
+    cleanup=app.extensions.get("nexus_call_cleanup")
+    if cleanup: cleanup(user_id,request.sid)
     for code in list(sid_rooms.pop(request.sid, set())):
         members = room_members.get(code, {})
         if user_id in members:
@@ -953,7 +965,9 @@ def valid_target(data):
     except (TypeError, ValueError):
         return None
     me = session.get("user_id")
-    return target if me and target != me and user_exists(target) else None
+    if not me or target==me: return None
+    with db() as conn:
+        return target if are_friends(conn,me,target) else None
 
 
 @socketio.on("call_offer")
@@ -1008,6 +1022,51 @@ def server_error(error):
 
 
 init_db()
+from social import install
+install(app,db,socketio,logged_in,utc_now,online,UPLOAD_DIR,are_friends)
+
+# Persist notification events for existing API paths as well as the new UI.
+with db() as conn:
+    conn.executescript("""
+    CREATE TRIGGER IF NOT EXISTS notify_friend_request AFTER INSERT ON friend_requests WHEN NEW.status='pending' BEGIN
+      INSERT INTO notifications(user_id,body,href,created_at) VALUES(NEW.recipient_id,(SELECT username FROM users WHERE id=NEW.sender_id)||' отправил заявку в друзья','/friends?tab=requests',NEW.created_at);
+    END;
+    CREATE TRIGGER IF NOT EXISTS notify_friend_accept AFTER UPDATE OF status ON friend_requests WHEN NEW.status='accepted' AND OLD.status<>'accepted' BEGIN
+      INSERT INTO notifications(user_id,body,href,created_at) VALUES(NEW.sender_id,(SELECT username FROM users WHERE id=NEW.recipient_id)||' принял заявку','/profile/'||NEW.recipient_id,NEW.updated_at);
+    END;
+    CREATE TRIGGER IF NOT EXISTS notify_watch_request AFTER INSERT ON watch_requests WHEN NEW.status='pending' BEGIN
+      INSERT INTO notifications(user_id,body,href,created_at) VALUES(NEW.recipient_id,(SELECT username FROM users WHERE id=NEW.sender_id)||' приглашает в кинозал','/notifications',NEW.created_at);
+    END;
+    """)
+from collections import defaultdict, deque
+from threading import Lock
+from time import monotonic
+from urllib.parse import urlsplit
+rate_buckets=defaultdict(deque)
+rate_lock=Lock()
+@app.before_request
+def request_protection():
+    if request.method not in ("POST","PATCH","PUT","DELETE"): return
+    if request.is_json and not isinstance(request.get_json(silent=True),dict): return jsonify(error="Некорректный запрос"),400
+    origin=request.headers.get("Origin")
+    if request.headers.get("Sec-Fetch-Site")=="cross-site" or (origin and urlsplit(origin).netloc!=request.host):
+        return jsonify(error="Запрос с чужого сайта"),403
+    # Limits for repeated authentication and write operations; one process deployment.
+    auth=request.path in ("/login","/register")
+    key=(request.remote_addr if auth else session.get("user_id",request.remote_addr), "auth" if auth else "write")
+    t=monotonic(); window=60; limit=12 if auth else 100
+    with rate_lock:
+        queue=rate_buckets[key]
+        while queue and queue[0]<t-window: queue.popleft()
+        if len(queue)>=limit: return jsonify(error="Слишком много запросов. Попробуй через минуту."),429
+        queue.append(t)
+@app.after_request
+def headers(response):
+    response.headers["X-Content-Type-Options"]="nosniff"
+    response.headers["Referrer-Policy"]="same-origin"
+    response.headers["X-Frame-Options"]="SAMEORIGIN"
+    if session.get("user_id") and not request.path.startswith("/static/"): response.headers["Cache-Control"]="private, no-store"
+    return response
 
 if __name__ == "__main__":
     socketio.run(
